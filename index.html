@@ -1,0 +1,2287 @@
+<!doctype html>
+<html lang="ro"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Steluțe">
+<meta name="robots" content="noindex">
+<link rel="apple-touch-icon" href="icon.png">
+<title>Școala cu Steluțe</title>
+<style>html,body{margin:0;background:#f4f0ff;-webkit-text-size-adjust:100%;}.mg-mount{max-width:900px;margin:0 auto;padding:12px 12px 40px;}</style>
+</head><body><div class="mg-mount">Se încarcă jocul...</div>
+<script>
+/* Scoala cu Stelute - Matematica + Comunicare in limba romana (clasa I), run inside a PROCESIO form.
+   How it runs (FORM-DEV-GUIDE 02 + 04 "full canvas app"):
+   - The form's FORM_LOAD RUN_JAVASCRIPT event (plaintext Data.events) is only an INSTALLER. It runs in a
+     throwaway sandbox iframe, so it injects MATH_RUNTIME into the parent page once and exits.
+   - MATH_RUNTIME owns all state in its closure, injects its own <style> into <head> (not scoped),
+     builds ONE root node and re-attaches that same node to the paragraph's .mg-mount whenever the
+     renderer rebuilds the paragraph.
+   - Every finished round is logged (subject, kinds, categories, mistakes, hints, time per question) in
+     localStorage AND sent to PROCESIO through the anonymous FormProcess routes (publish -> launch) of
+     process "Matematica - salveaza runda", which inserts one row in the Data Store "Matematica - runde".
+     The child's name stays on the device: it is stripped from the copy that is sent.
+   - Speech: only a Romanian voice is ever used. Voices load asynchronously, so a call made before the
+     list arrives waits for 'voiceschanged' instead of falling back to the default (English) voice.
+   Rules: keep the source ASCII after build (non-ASCII is escaped by the build step); never write the
+   two runtime tokens the renderer rewrites in event scripts (dollar-event and the deserialize helper);
+   assert on the row landing in the store, never on the launch response. */
+function MATH_RUNTIME() {
+  if (window.__mathGameRuntime) { return; }
+  window.__mathGameRuntime = true;
+
+  var D = document, W = window;
+  var ROUND = 10;
+  var API = 'https://webapi.procesio.app';
+  var FORM_ID = '3b622d08-5bc3-48c9-93a7-9c6322da99b4';
+  var PROC_ID = 'b7bedc32-0914-4736-864f-3e7f063aaa63';
+  var WS_ID = '00000000-0000-0000-0000-000000000000';
+
+  var STICKERS = ['🦄','🐶','🐱','🐼','🦊','🐸','🐵','🐯','🦁','🐨','🐰','🐧','🦋','🐢','🐬','🦉','🐝','🐞','🐙','🦖','🐳','🦒','🐹','🦔',
+                  '🌈','🍭','🎠','🌻','🍀','🦢','🐠','🦜','🐿️','🐲','🧸','🎨'];
+  var PRAISE = ['Bravo!','Super!','Perfect!','Excelent!','Ești o campioană!','Uau, ce isteață ești!','Corect! Ține-o tot așa!','Minunat!'];
+  var ENCOURAGE = ['Aproape! Mai încearcă.','Nu-i nimic, hai încă o dată!','Gândește-te puțin... poți!','Hmm, mai uită-te o dată!'];
+  var SUBJ = {
+    mate: { label: 'Matematică', icon: '🔢', hello: 'Hai să facem matematică!' },
+    ro:   { label: 'Română', icon: '🔤', hello: 'Hai să citim și să ne jucăm cu literele!' }
+  };
+  var MODES = {
+    add:     { subj: 'mate', label: 'Adunări', icon: '➕', color: 'mg-c1' },
+    sub:     { subj: 'mate', label: 'Scăderi', icon: '➖', color: 'mg-c2' },
+    mix:     { subj: 'mate', label: 'Amestecate', icon: '🎲', color: 'mg-c3' },
+    missing: { subj: 'mate', label: 'Numărul lipsă', icon: '🔍', color: 'mg-c5' },
+    compare: { subj: 'mate', label: 'Compară', icon: '⚖️', color: 'mg-c6' },
+    story:   { subj: 'mate', label: 'Probleme', icon: '📖', color: 'mg-c7' },
+    rSun:    { subj: 'ro', label: 'Sunete', icon: '👂', color: 'mg-c1' },
+    rSil:    { subj: 'ro', label: 'Silabe', icon: '👏', color: 'mg-c2' },
+    rCit:    { subj: 'ro', label: 'Citim', icon: '📖', color: 'mg-c3' },
+    rLit:    { subj: 'ro', label: 'Litera lipsă', icon: '✏️', color: 'mg-c5' },
+    rForm:   { subj: 'ro', label: 'Formează', icon: '🧩', color: 'mg-c6' },
+    rProp:   { subj: 'ro', label: 'Propoziția', icon: '📝', color: 'mg-c7' },
+    rMix:    { subj: 'ro', label: 'Amestecate', icon: '🎲', color: 'mg-c4' }
+  };
+  var LEVELS = {
+    1: { label: 'Ușor', sub: 'până la 10', max: 10, icon: '🌱' },
+    2: { label: 'Mediu', sub: 'până la 20', max: 20, icon: '🌟' },
+    3: { label: 'Greu', sub: 'până la 100', max: 100, icon: '🚀' }
+  };
+  var RLEVELS = {
+    1: { label: 'Ușor', sub: 'cuvinte scurte', icon: '🌱' },
+    2: { label: 'Mediu', sub: 'cuvinte mai lungi', icon: '🌟' },
+    3: { label: 'Greu', sub: 'cuvinte lungi și propoziții', icon: '🚀' }
+  };
+  var CATS = {
+    add10: 'Adunări până la 10', sub10: 'Scăderi până la 10',
+    add20: 'Adunări până la 20, fără trecere peste 10', addX10: 'Adunări cu trecere peste 10',
+    sub20: 'Scăderi până la 20, fără trecere peste 10', subX10: 'Scăderi cu trecere peste 10',
+    add100: 'Adunări până la 100, fără transport', addCarry: 'Adunări până la 100, cu transport',
+    sub100: 'Scăderi până la 100, fără împrumut', subBorrow: 'Scăderi până la 100, cu împrumut',
+    first: 'Sunetul de la început', last: 'Sunetul de la sfârșit', count: 'Câte sunete are cuvântul',
+    sylcount: 'Câte silabe are cuvântul', split: 'Despărțirea în silabe', sylmiss: 'Silaba care lipsește',
+    read1: 'Citire: cuvinte scurte', read2: 'Citire: cuvinte lungi', readsent: 'Citire: propoziții',
+    lit: 'Litera care lipsește', litdia: 'Literele ă, â, î, ș, ț',
+    build1: 'Formează cuvinte scurte', build2: 'Formează cuvinte lungi', buildsent: 'Formează propoziții',
+    nwords: 'Câte cuvinte are propoziția', punct: 'Semnul de la sfârșit (. ? !)', correct: 'Propoziția scrisă corect'
+  };
+  var KINDS = { calc: 'Calcul', missing: 'Numărul lipsă', compare: 'Compară', story: 'Probleme',
+    first: 'Sunetul de început', last: 'Sunetul de final', count: 'Numărul de sunete', sylcount: 'Numărul de silabe',
+    split: 'Despărțirea în silabe', sylmiss: 'Silaba lipsă', read: 'Citește cuvântul', readsent: 'Citește propoziția',
+    lit: 'Litera lipsă', litdia: 'Diacritice', build: 'Formează cuvântul', buildsent: 'Formează propoziția',
+    nwords: 'Cuvinte în propoziție', punct: 'Semne de punctuație', correct: 'Scrierea corectă' };
+  var OBJECTS = [
+    { e: '🍎', pl: 'mere' }, { e: '🍬', pl: 'bomboane' }, { e: '🎈', pl: 'baloane' }, { e: '🌸', pl: 'flori' },
+    { e: '⭐', pl: 'steluțe' }, { e: '🧁', pl: 'brioșe' }, { e: '🚗', pl: 'mașinuțe' }, { e: '🍓', pl: 'căpșuni' },
+    { e: '✏️', pl: 'creioane' }, { e: '🐚', pl: 'scoici' }
+  ];
+  /* word problems: sentences of tokens; 'A' = the first quantity with its object, 'b' = the second number */
+  var STORY_ADD = [
+    [['Ai', 'A'], ['Mai primești', 'b'], ['Câte {pl} ai acum?']],
+    [['În coș sunt', 'A'], ['Bunica mai pune', 'b'], ['Câte {pl} sunt acum în coș?']],
+    [['Pe masă sunt', 'A'], ['Mai aduci', 'b'], ['Câte {pl} sunt pe masă?']]
+  ];
+  var STORY_SUB = [
+    [['Ai', 'A'], ['Îi dai prietenei tale', 'b'], ['Câte {pl} îți rămân?']],
+    [['În coș sunt', 'A'], ['Iei', 'b'], ['Câte {pl} au rămas în coș?']],
+    [['Pe raft sunt', 'A'], ['Mama ia', 'b'], ['Câte {pl} au rămas pe raft?']]
+  ];
+
+  /* ---------- Romanian: word bank (word | syllables | picture | article un/o/pl, x = not for sentences) ---------- */
+  var WORDS = (
+    'mama|ma-ma|👩|x;tata|ta-ta|👨|x;mare|ma-re|🌊|o;mere|me-re|🍎|pl;nas|nas|👃|un;lună|lu-nă|🌙|o;soare|soa-re|☀️|un;' +
+    'nor|nor|☁️|un;pat|pat|🛏️|un;porc|porc|🐷|un;urs|urs|🐻|un;lalea|la-lea|🌷|o;casă|ca-să|🏠|o;cal|cal|🐴|un;' +
+    'câine|câi-ne|🐶|un;pisică|pi-si-că|🐱|o;tren|tren|🚂|un;melc|melc|🐌|un;lapte|lap-te|🥛|pl;miere|mie-re|🍯|pl;' +
+    'mască|mas-că|🎭|o;copac|co-pac|🌳|un;leu|leu|🦁|un;lup|lup|🐺|un;oaie|oa-ie|🐑|o;stea|stea|⭐|o;' +
+    'rac|rac|🦀|un;mătură|mă-tu-ră|🧹|o;lămâie|lă-mâ-ie|🍋|o;pară|pa-ră|🍐|o;portocală|por-to-ca-lă|🍊|o;' +
+    'ananas|a-na-nas|🍍|un;pepene|pe-pe-ne|🍉|un;pantaloni|pan-ta-loni|👖|pl;mănuși|mă-nuși|🧤|pl;șosete|șo-se-te|🧦|pl;' +
+    'cămașă|că-ma-șă|👕|o;iepure|ie-pu-re|🐰|un;cocoș|co-coș|🐓|un;curcan|cur-can|🦃|un;păun|pă-un|🦚|un;' +
+    'șarpe|șar-pe|🐍|un;cămilă|că-mi-lă|🐫|o;ploaie|ploa-ie|🌧️|x;mână|mâ-nă|✋|o;scaun|sca-un|💺|un;ușă|u-șă|🚪|o;' +
+    'trompetă|trom-pe-tă|🎺|o;pian|pi-an|🎹|un;mașină|ma-și-nă|🚗|o;tractor|trac-tor|🚜|un;elicopter|e-li-cop-ter|🚁|un;' +
+    'cutie|cu-ti-e|📦|o;carte|car-te|📕|o;pâine|pâi-ne|🍞|o;inimă|i-ni-mă|❤️|o;tort|tort|🎂|un;' +
+    'lumânare|lu-mâ-na-re|🕯️|o;coroană|co-roa-nă|👑|o;sanie|sa-ni-e|🛷|o;trotinetă|tro-ti-ne-tă|🛴|o;patine|pa-ti-ne|⛸️|pl;' +
+    'castel|cas-tel|🏰|un;telescop|te-les-cop|🔭|un;lacăt|la-căt|🔒|un;' +
+    'termometru|ter-mo-me-tru|🌡️|un;sirenă|si-re-nă|🧜‍♀️|o;unicorn|u-ni-corn|🦄|un;cort|cort|⛺|un;munte|mun-te|⛰️|un;' +
+    'insulă|in-su-lă|🏝️|o;salată|sa-la-tă|🥗|o;cactus|cac-tus|🌵|un;palmier|pal-mi-er|🌴|un;inel|i-nel|💍|un;' +
+    'caiet|ca-iet|📓|un;creion|cre-ion|✏️|un;clopot|clo-pot|🔔|un;ancoră|an-co-ră|⚓|o;os|os|🦴|un;sare|sa-re|🧂|pl;' +
+    'apă|a-pă|💧|pl;pui|pui|🐤|un;raton|ra-ton|🦝|un;macara|ma-ca-ra|🏗️|o;lanternă|lan-ter-nă|🔦|o;' +
+    'calculator|cal-cu-la-tor|💻|un;tastatură|tas-ta-tu-ră|⌨️|o;' +
+    'pantof|pan-tof|👞|un;telefon|te-le-fon|📱|un;avion|a-vi-on|✈️|un;autobuz|a-u-to-buz|🚌|un;maimuță|mai-mu-ță|🐒|o;' +
+    'elefant|e-le-fant|🐘|un;crocodil|cro-co-dil|🐊|un;semafor|se-ma-for|🚦|un;cartof|car-tof|🥔|un;ardei|ar-dei|🌶️|un;' +
+    'strugure|stru-gu-re|🍇|un;banană|ba-na-nă|🍌|o;lingură|lin-gu-ră|🥄|o;cuțit|cu-țit|🔪|un;pinguin|pin-gu-in|🐧|un;' +
+    'papagal|pa-pa-gal|🦜|un;tigru|ti-gru|🐯|un;zebră|ze-bră|🦓|o;albină|al-bi-nă|🐝|o;fluture|flu-tu-re|🦋|un;' +
+    'curcubeu|cur-cu-beu|🌈|un;trandafir|tran-da-fir|🌹|un;dinte|din-te|🦷|un;tobă|to-bă|🥁|o;barcă|bar-că|⛵|o;' +
+    'cadou|ca-dou|🎁|un;balon|ba-lon|🎈|un;brad|brad|🎄|un;magnet|mag-net|🧲|un;umbrelă|um-bre-lă|☂️|o;vulcan|vul-can|🌋|un;' +
+    'robot|ro-bot|🤖|un;rață|ra-ță|🦆|o;delfin|del-fin|🐬|un;broască|broas-că|🐸|o;fulg|fulg|❄️|un;morcov|mor-cov|🥕|un;' +
+    'dovleac|dov-leac|🎃|un;bec|bec|💡|un;pod|pod|🌉|un;lebădă|le-bă-dă|🦢|o;vapor|va-por|🚢|un;floare|floa-re|🌸|o;' +
+    'fată|fa-tă|👧|o;băiat|bă-iat|👦|un;bunică|bu-ni-că|👵|o;găină|gă-i-nă|🐔|o;vacă|va-că|🐄|o;capră|ca-pră|🐐|o;' +
+    'zar|zar|🎲|un;hipopotam|hi-po-po-tam|🦛|un;' +
+    'ceas|ceas|⌚|un;cireașă|ci-rea-șă|🍒|o;ciupercă|ciu-per-că|🍄|o;minge|min-ge|⚽|o;rochie|ro-chi-e|👗|o;' +
+    'cheie|che-ie|🔑|o;ochelari|o-che-lari|👓|pl;ureche|u-re-che|👂|o;chitară|chi-ta-ră|🎸|o;ghiozdan|ghioz-dan|🎒|un;' +
+    'ciocolată|cio-co-la-tă|🍫|o;rechin|re-chin|🦈|un;ochi|ochi|👀|pl;ciocan|cio-can|🔨|un;girafă|gi-ra-fă|🦒|o;' +
+    'cizme|ciz-me|👢|pl'
+  ).split(';').map(function (s) { var f = s.split('|'); return { w: f[0], s: f[1].split('-'), e: f[2], a: f[3] }; });
+  var LETTERS = ['a','m','n','u','i','e','r','c','ă','o','l','t','s','î','p','ș','d','ț','b','f','v','g','h','j','z','x','k'];
+  var DEFAULT_LETTERS = LETTERS.slice(0, 16);
+  var GROUPS_RE = /c[ei]|g[ei]|ch|gh/;
+  var VOWELS = 'aeiouăâî';
+  var CONF = { m: 'n', n: 'm', b: 'dp', d: 'bt', p: 'bt', t: 'dț', s: 'șz', 'ș': 's', 'ț': 't', a: 'ăe', 'ă': 'aâ', 'â': 'ăî',
+               'î': 'iâ', i: 'îe', e: 'ai', o: 'u', u: 'o', r: 'l', l: 'r', c: 'g', g: 'c', f: 'v', v: 'f', z: 's', h: 'c', j: 'ș' };
+  var STMT = ['Mama are {A}.', 'Tata are {A}.', 'Ana are {A}.', 'Și Ana are {A}.', 'Ana și Maria au {A}.'];
+  var QUEST = ['Ai {A}?', 'Are Ana {A}?', 'Are mama {A}?'];
+  var EXCL = ['Uite {A}!', 'Ura, am {A}!'];
+  WORDS.forEach(function (x) {
+    var dk = {}; DEFAULT_LETTERS.forEach(function (l) { dk[l] = 1; }); dk['â'] = 1;
+    x.base = !GROUPS_RE.test(x.w) && x.w.split('').every(function (ch) { return dk[ch]; });
+  });
+
+  /* ---------- helpers ---------- */
+  function rnd(a, b) { return a + Math.floor(Math.random() * (b - a + 1)); }
+  function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+  function shuffle(a) {
+    for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var t = a[i]; a[i] = a[j]; a[j] = t; }
+    return a;
+  }
+  function esc(s) { return String(s).replace(/[&<>"']/g, function (c) { return '&#' + c.charCodeAt(0) + ';'; }); }
+  function uid() { return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10); }
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function localIso(d) {
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds());
+  }
+  function mmss(sec) { sec = Math.max(0, Math.round(sec)); return Math.floor(sec / 60) + ':' + pad(sec % 60); }
+  function opSym(op) { return op === '+' ? '+' : '−'; }
+  function needDe(n) { var r = n % 100; return r >= 20 || (r === 0 && n > 0); }
+  function numObj(n, pl) { return n + (needDe(n) ? ' de ' : ' ') + pl; }
+  function storyBuild(tpl, a, b, ob) {
+    var text = [], segs = [];
+    tpl.forEach(function (sent, i) {
+      var words = [];
+      sent.forEach(function (tok) {
+        if (tok === 'A') { words.push(numObj(a, ob.pl)); segs.push(String(a)); if (needDe(a)) { segs.push('de'); } segs.push(ob.pl); }
+        else if (tok === 'b') { words.push(String(b)); segs.push(String(b)); }
+        else { var t = tok.replace('{pl}', ob.pl); words.push(t); segs.push(t); }
+      });
+      text.push(words.join(' ') + (i < tpl.length - 1 ? '.' : ''));
+    });
+    return { text: text.join(' '), segs: segs };
+  }
+  function subjOf(mode) { return (MODES[mode] || {}).subj || 'mate'; }
+  function lvInfo(subj, level) { return (subj === 'ro' ? RLEVELS : LEVELS)[level]; }
+  function median(a) { if (!a.length) { return 0; } a = a.slice().sort(function (x, y) { return x - y; }); return a[Math.floor(a.length / 2)]; }
+  function round5(n) { return Math.round(n / 5) * 5; }
+
+  /* ---------- saved progress (per browser; the game works without it) ---------- */
+  var KEY = 'mg-progress-v1';
+  function loadProg() {
+    var p = null;
+    try { p = JSON.parse(W.localStorage.getItem(KEY) || 'null'); } catch (e) { p = null; }
+    p = p && typeof p === 'object' ? p : {};
+    p.stickers = p.stickers || []; p.best = p.best || {}; p.bestTime = p.bestTime || {};
+    p.solved = p.solved || 0; p.history = p.history || []; p.outbox = p.outbox || [];
+    p.sent = p.sent || 0; if (p.sound === undefined) { p.sound = true; }
+    if (!p.timeMode) { p.timeMode = p.timer ? 'up' : 'off'; }
+    p.limits = p.limits || {};
+    p.device = p.device || uid(); p.name = p.name || '';
+    p.letters = p.letters || DEFAULT_LETTERS.slice(); p.groups = !!p.groups;
+    p.voice = p.voice || ''; p.rate = p.rate || 0.9; p.parentMode = !!p.parentMode;
+    p.last = p.last || {};
+    p.coins = p.coins || 0; p.xp = p.xp || 0; p.pet = p.pet || {}; p.owned = p.owned || []; p.equip = p.equip || {};
+    p.badges = p.badges || {}; p.chestQ = p.chestQ || []; p.prizes = p.prizes || []; p.review = p.review || [];
+    p.questDone = p.questDone || {}; p.questAll = p.questAll || {}; p.playMs = p.playMs || {}; p.breakShown = p.breakShown || {};
+    if (p.voiceOn === undefined) { p.voiceOn = true; }
+    return p;
+  }
+  function saveProg() { try { W.localStorage.setItem(KEY, JSON.stringify(prog)); } catch (e) { /* ignore */ } }
+  var prog = loadProg();
+  function real(r) { return !r.test; }
+
+  /* ---------- sound (Web Audio, created on the first tap) ---------- */
+  var actx = null;
+  function audio() {
+    if (!prog.sound) { return null; }
+    try {
+      if (!actx) { actx = new (W.AudioContext || W.webkitAudioContext)(); }
+      if (actx.state === 'suspended') { actx.resume(); }
+    } catch (e) { actx = null; }
+    return actx;
+  }
+  function tone(freq, start, dur, type, vol) {
+    var c = audio(); if (!c) { return; }
+    var o = c.createOscillator(), g = c.createGain();
+    o.type = type || 'sine'; o.frequency.value = freq;
+    var t = c.currentTime + start;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol || 0.25, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(c.destination);
+    o.start(t); o.stop(t + dur + 0.05);
+  }
+  function sndRight() { tone(523, 0, 0.18, 'triangle'); tone(659, 0.1, 0.18, 'triangle'); tone(784, 0.2, 0.3, 'triangle'); }
+  function sndWrong() { tone(300, 0, 0.18, 'sine', 0.18); tone(240, 0.15, 0.25, 'sine', 0.18); }
+  function sndTap() { tone(880, 0, 0.06, 'sine', 0.08); }
+  function sndWin() { [523, 659, 784, 1047, 784, 1047].forEach(function (f, i) { tone(f, i * 0.13, 0.22, 'triangle', 0.22); }); }
+
+  /* ---------- reading aloud: ONLY a Romanian voice, the most natural one the device has ---------- */
+  var VO = { all: 0, ro: [], pending: null };
+  function loadVoices() {
+    try {
+      var vs = W.speechSynthesis ? (W.speechSynthesis.getVoices() || []) : [];
+      VO.all = vs.length;
+      VO.ro = vs.filter(function (v) { return /^ro/i.test(v.lang || '') || /rom[aâ]n/i.test(v.name || ''); });
+    } catch (e) { VO.ro = []; }
+  }
+  function voiceScore(v) {
+    var n = v.name || '', s = 0;
+    if (/natural|neural/i.test(n)) { s += 6; }
+    if (/online/i.test(n)) { s += 2; }
+    if (/premium/i.test(n)) { s += 5; }
+    if (/enhanced|îmbunătățit|imbunatatit/i.test(n)) { s += 4; }
+    if (/google/i.test(n)) { s += 3; }
+    if (/alina|ioana|emil/i.test(n)) { s += 1; }
+    if (/compact|espeak/i.test(n)) { s -= 3; }
+    return s;
+  }
+  function voicesSorted() { return VO.ro.slice().sort(function (a, b) { return voiceScore(b) - voiceScore(a); }); }
+  function bestVoice() {
+    if (prog.voice) { for (var i = 0; i < VO.ro.length; i++) { if (VO.ro[i].voiceURI === prog.voice) { return VO.ro[i]; } } }
+    return voicesSorted()[0] || null;
+  }
+  function deviceSay(text, slow) {
+    try {
+      if (!W.speechSynthesis || !text) { return; }
+      loadVoices();
+      var v = bestVoice();
+      if (!v) {
+        if (!VO.all) { VO.pending = [text, slow]; return; }   /* the list has not arrived yet: wait, never use the default voice */
+        noVoice(); return;
+      }
+      var u = new W.SpeechSynthesisUtterance(text);
+      u.voice = v; u.lang = v.lang || 'ro-RO';
+      u.rate = slow ? Math.max(0.6, prog.rate - 0.25) : prog.rate; u.pitch = 1;
+      if (W.speechSynthesis.speaking || W.speechSynthesis.pending) {
+        W.speechSynthesis.cancel();
+        setTimeout(function () { W.speechSynthesis.speak(u); }, 80);
+      } else { W.speechSynthesis.speak(u); }
+    } catch (e) { /* no speech on this device */ }
+  }
+  function noVoice() {
+    var el = root.querySelector('#mg-novoice');
+    if (el) { el.hidden = false; }
+  }
+
+  /* ---------- the voice: pre-recorded neural Romanian clips (audio packs kept in public PROCESIO forms) ----------
+     Each pack is a public form whose FORM_LOAD code is only a comment holding JSON {text: base64 mp3}. The anonymous
+     GET api/FormTemplate/{ws}/{form} that the forms page itself uses returns it; packs are cached in IndexedDB by
+     version. A phrase is a list of clip keys played back to back through Web Audio; if any clip is missing the
+     whole phrase falls back to the device's Romanian voice. */
+  var PACKS = [{"id": "ro", "form": "3f3962f5-0d4d-4e60-9437-51efd8ffa262", "v": "281f23211c"}, {"id": "syl", "form": "01f9f423-2e14-4a35-97dd-3c178812933f", "v": "a05d02b181"}, {"id": "sent", "form": "6f8a1a8c-d2c1-49ad-a53f-b910d969f252", "v": "b534c376ee"}, {"id": "mate", "form": "2885c3fc-2ece-40b5-a6d2-bb5db7bf52e1", "v": "10f3ecb7e8"}];
+  var AU = { clips: {}, buf: {}, ctx: null, srcs: [], seq: 0, loaded: {} };
+  (function () {
+    function unlock() {
+      var c = vctx();
+      if (c) { try { var b = c.createBuffer(1, 1, 22050), s = c.createBufferSource(); s.buffer = b; s.connect(c.destination); s.start(0); } catch (e) { /* ignore */ } }
+      D.removeEventListener('touchend', unlock, true); D.removeEventListener('click', unlock, true);
+    }
+    D.addEventListener('touchend', unlock, true); D.addEventListener('click', unlock, true);
+  })();
+  function spoken(t) {
+    return String(t).replace(/[\u{1F000}-\u{1FFFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}\u{2B50}\u{2B06}]/gu, '').replace(/\s+/g, ' ').trim();
+  }
+  function vctx() {
+    try {
+      if (!AU.ctx) { AU.ctx = new (W.AudioContext || W.webkitAudioContext)(); }
+      if (AU.ctx.state === 'suspended') { AU.ctx.resume(); }
+    } catch (e) { AU.ctx = null; }
+    return AU.ctx;
+  }
+  function clipKey(s) {
+    if (AU.clips[s]) { return s; }
+    var t = s.replace(/[.,!?]+$/, '');
+    if (AU.clips[t]) { return t; }
+    if (AU.clips[t.toLowerCase()]) { return t.toLowerCase(); }
+    return null;
+  }
+  function b64buf(b64) { var bin = W.atob(b64), n = bin.length, u = new Uint8Array(n); for (var i = 0; i < n; i++) { u[i] = bin.charCodeAt(i); } return u.buffer; }
+  function getBuf(key) {
+    if (AU.buf[key]) { return Promise.resolve(AU.buf[key]); }
+    var c = vctx(); if (!c) { return Promise.reject(new Error('no audio')); }
+    return new Promise(function (ok, ko) {
+      try { c.decodeAudioData(b64buf(AU.clips[key]), function (b) { AU.buf[key] = b; ok(b); }, ko); } catch (e) { ko(e); }
+    });
+  }
+  function stopVoice() {
+    AU.seq++;
+    AU.srcs.forEach(function (s) { try { s.stop(); } catch (e) { /* already stopped */ } });
+    AU.srcs = [];
+    try { if (W.speechSynthesis && (W.speechSynthesis.speaking || W.speechSynthesis.pending)) { W.speechSynthesis.cancel(); } } catch (e) { /* ignore */ }
+  }
+  function speak(segs, slow) {
+    if (!prog.voiceOn) { return; }
+    segs = (Array.isArray(segs) ? segs : [segs]).map(spoken).filter(function (x) { return x; });
+    if (!segs.length) { return; }
+    stopVoice();
+    var keys = segs.map(clipKey);
+    if (keys.some(function (k) { return !k; })) { deviceSay(segs.join(slow ? ', ' : ' '), slow); return; }
+    var my = AU.seq, c = vctx();
+    if (!c) { return; }
+    Promise.all(keys.map(getBuf)).then(function (bufs) {
+      if (my !== AU.seq) { return; }
+      var t = c.currentTime + 0.03;
+      bufs.forEach(function (b) {
+        var src = c.createBufferSource(); src.buffer = b; src.connect(c.destination); src.start(t);
+        AU.srcs.push(src); t += b.duration + (slow ? 0.35 : 0.06);
+      });
+    }, function () { deviceSay(segs.join(' '), slow); });
+  }
+  function say(text, slow) { speak([text], slow); }
+  function idb(fn) {
+    try {
+      var r = W.indexedDB.open('mg-audio', 1);
+      r.onupgradeneeded = function () { r.result.createObjectStore('packs'); };
+      r.onsuccess = function () { fn(r.result); };
+      r.onerror = function () { fn(null); };
+    } catch (e) { fn(null); }
+  }
+  function idbGet(key, cb) {
+    idb(function (db) {
+      if (!db) { return cb(null); }
+      try { var q = db.transaction('packs').objectStore('packs').get(key); q.onsuccess = function () { cb(q.result || null); }; q.onerror = function () { cb(null); }; }
+      catch (e) { cb(null); }
+    });
+  }
+  function idbPut(key, val) {
+    idb(function (db) { if (!db) { return; } try { db.transaction('packs', 'readwrite').objectStore('packs').put(val, key); } catch (e) { /* storage full or blocked */ } });
+  }
+  function findPack(o) {
+    if (typeof o === 'string') { return o.indexOf('/*AUDIOPACK') === 0 ? o : null; }
+    if (o && typeof o === 'object') { for (var k in o) { if (Object.prototype.hasOwnProperty.call(o, k)) { var r = findPack(o[k]); if (r) { return r; } } } }
+    return null;
+  }
+  function addClips(obj) { for (var k in obj) { if (Object.prototype.hasOwnProperty.call(obj, k)) { AU.clips[k] = obj[k]; } } }
+  function loadPack(i, tries) {
+    if (i >= PACKS.length) { return; }
+    var pk = PACKS[i], key = pk.id + '@' + pk.v;
+    idbGet(key, function (cached) {
+      if (cached) { addClips(cached); AU.loaded[pk.id] = true; return loadPack(i + 1, 0); }
+      if (!W.fetch) { return; }
+      W.fetch('sunete/' + pk.id + '-' + pk.v + '.json')
+        .then(function (r) { if (!r.ok) { throw new Error('HTTP ' + r.status); } return r.json(); })
+        .then(function (j) {
+          var code = findPack(j); if (!code) { throw new Error('no pack'); }
+          var clips = JSON.parse(code.slice(11, code.lastIndexOf('*/')));
+          addClips(clips); AU.loaded[pk.id] = true; idbPut(key, clips);
+          loadPack(i + 1, 0);
+        })['catch'](function () { if ((tries || 0) < 3) { setTimeout(function () { loadPack(i, (tries || 0) + 1); }, 8000); } else { loadPack(i + 1, 0); } });
+    });
+  }
+  try {
+    if (W.speechSynthesis) {
+      loadVoices();
+      var onV = function () { loadVoices(); if (VO.pending && VO.all) { var p = VO.pending; VO.pending = null; deviceSay(p[0], p[1]); } };
+      if (W.speechSynthesis.addEventListener) { W.speechSynthesis.addEventListener('voiceschanged', onV); }
+      else { W.speechSynthesis.onvoiceschanged = onV; }
+    }
+  } catch (e) { /* ignore */ }
+
+  /* ---------- math problems ---------- */
+  function category(op, a, b, level) {
+    if (level === 1) { return op === '+' ? 'add10' : 'sub10'; }
+    if (level === 2) {
+      if (op === '+') { return (a % 10) + (b % 10) >= 10 ? 'addX10' : 'add20'; }
+      return (a % 10) < (b % 10) ? 'subX10' : 'sub20';
+    }
+    if (op === '+') { return (a % 10) + (b % 10) >= 10 ? 'addCarry' : 'add100'; }
+    return (a % 10) < (b % 10) ? 'subBorrow' : 'sub100';
+  }
+  function baseProblem(op, level) {
+    var a, b;
+    if (level === 1) {
+      if (op === '+') { a = rnd(1, 9); b = rnd(1, 10 - a); } else { a = rnd(2, 10); b = rnd(1, a - 1); }
+    } else if (level === 2) {
+      if (op === '+') { do { a = rnd(2, 15); b = rnd(2, 20 - a); } while (a + b < 11 && Math.random() < 0.75); }
+      else { a = rnd(11, 20); b = rnd(2, Math.min(a - 1, 12)); }
+    } else {
+      if (op === '+') { a = rnd(10, 85); b = rnd(3, 100 - a); } else { a = rnd(20, 99); b = rnd(3, a - 5); }
+    }
+    return { op: op, a: a, b: b, c: op === '+' ? a + b : a - b, level: level, cat: category(op, a, b, level) };
+  }
+  function numberChoices(ans, level) {
+    var max = LEVELS[level].max, seen = {}, out = [ans];
+    seen[ans] = 1;
+    var deltas = level === 3 ? [1, -1, 10, -10, 2, -2, 9, -9, 11, -11] : [1, -1, 2, -2, 3, -3];
+    shuffle(deltas);
+    for (var i = 0; i < deltas.length && out.length < 4; i++) {
+      var v = ans + deltas[i];
+      if (v >= 0 && v <= max + 5 && !seen[v]) { seen[v] = 1; out.push(v); }
+    }
+    while (out.length < 4) { var w = rnd(0, max); if (!seen[w]) { seen[w] = 1; out.push(w); } }
+    return shuffle(out);
+  }
+  function makeProblem(kind, op, level, fx) {
+    var p = fx ? { op: op, a: fx.a, b: fx.b, c: op === '+' ? fx.a + fx.b : fx.a - fx.b, level: level, cat: category(op, fx.a, fx.b, level) }
+               : baseProblem(op, level);
+    p.kind = kind; p.subj = 'mate';
+    if (kind === 'calc') {
+      p.ans = p.c; p.parts = [p.a, opSym(op), p.b, '=', '?'];
+    } else if (kind === 'missing') {
+      var first = fx && fx.hideFirst !== undefined ? !!fx.hideFirst : Math.random() < 0.5;
+      p.hideFirst = first;
+      p.ans = first ? p.a : p.b;
+      p.parts = first ? ['?', opSym(op), p.b, '=', p.c] : [p.a, opSym(op), '?', '=', p.c];
+    } else if (kind === 'compare') {
+      var r, roll = Math.random();
+      if (fx && fx.r !== undefined && fx.r !== null) { r = fx.r; }
+      else if (roll < 0.34) { r = p.c; }
+      else { var span = level === 3 ? 10 : 3; do { r = p.c + rnd(-span, span); } while (r === p.c || r < 0); }
+      p.r = r;
+      p.ans = p.c < r ? '<' : p.c > r ? '>' : '=';
+      p.parts = [p.a, opSym(op), p.b, '?', r];
+      p.choices = ['<', '=', '>']; p.fixed = true;
+    } else {
+      var ob = (fx && fx.oe && OBJECTS.filter(function (o) { return o.e === fx.oe; })[0]) || pick(OBJECTS);
+      p.obj = ob;
+      p.ans = p.c;
+      var st = storyBuild(pick(op === '+' ? STORY_ADD : STORY_SUB), p.a, p.b, ob);
+      p.text = st.text; p.segs = st.segs;
+    }
+    if (!p.choices) { p.choices = numberChoices(p.ans, level); }
+    p.q = kind === 'story' ? (p.a + opSym(op) + p.b + ' (problemă)') : p.parts.join(' ');
+    return p;
+  }
+  /* categories she gets wrong often at this level: asked more often (adaptive rounds) */
+  function weakCats(subj, level) {
+    var agg = {};
+    prog.history.filter(real).filter(function (r) { return subjOf(r.mode) === subj && r.level === level; }).slice(-12).forEach(function (r) {
+      (r.items || []).forEach(function (it) {
+        if (it.retry) { return; }
+        var a = agg[it.c] = agg[it.c] || { n: 0, ok: 0 }; a.n++; if (it.first) { a.ok++; }
+      });
+    });
+    return Object.keys(agg).filter(function (k) { return agg[k].n >= 2 && agg[k].ok / agg[k].n < 0.85; });
+  }
+  function makeMathRound(mode, level) {
+    var list = [], keys = {}, guard = 0, weak = weakCats('mate', level), weakN = 0;
+    var kind = mode === 'missing' || mode === 'compare' || mode === 'story' ? mode : 'calc';
+    while (list.length < ROUND && guard++ < 800) {
+      var op = mode === 'add' ? '+' : mode === 'sub' ? '-' : (Math.random() < 0.5 ? '+' : '-');
+      var p = makeProblem(kind, op, level);
+      var wantWeak = weak.length && weakN < 4 && guard < 400 && Math.random() < 0.7;
+      if (wantWeak && weak.indexOf(p.cat) < 0) { continue; }
+      var k = p.a + op + p.b + (p.r !== undefined ? '?' + p.r : '');
+      if (keys[k]) { continue; }
+      keys[k] = 1;
+      if (weak.indexOf(p.cat) >= 0) { weakN++; }
+      list.push(p);
+    }
+    return { list: shuffle(list), weak: weak };
+  }
+
+  /* ---------- Romanian problems ---------- */
+  function knownSet() {
+    var k = {}; prog.letters.forEach(function (l) { k[l] = 1; }); if (k['î']) { k['â'] = 1; }
+    return k;
+  }
+  function wordOk(x, K) {
+    if (GROUPS_RE.test(x.w) && !prog.groups) { return false; }
+    for (var i = 0; i < x.w.length; i++) { if (!K[x.w.charAt(i)]) { return false; } }
+    return true;
+  }
+  function roPool(level, pred) {
+    var K = knownSet();
+    var all = WORDS.filter(function (x) { return wordOk(x, K) && (!pred || pred(x)); });
+    var lv = all.filter(function (x) { var n = x.s.length; return level === 1 ? n <= 2 : level === 2 ? (n >= 2 && n <= 3) : n >= 3; });
+    if (lv.length >= 5) { return lv; }
+    if (all.length >= 4) { return all; }
+    var base = WORDS.filter(function (x) { return x.base && (!pred || pred(x)); });
+    return base.length ? base : WORDS.filter(function (x) { return !pred || pred(x); });
+  }
+  function okWords() {
+    var K = knownSet(), all = WORDS.filter(function (x) { return wordOk(x, K); });
+    return all.length >= 8 ? all : WORDS.filter(function (x) { return x.base; });
+  }
+  function weakLetters() {
+    var out = {};
+    prog.history.filter(real).filter(function (r) { return subjOf(r.mode) === 'ro'; }).slice(-10).forEach(function (r) {
+      (r.items || []).forEach(function (it) { if (it.L && !it.first) { out[it.L] = 1; } });
+    });
+    return Object.keys(out);
+  }
+  function pickWord(pool, used, weakL) {
+    var free = pool.filter(function (x) { return !used[x.w]; });
+    if (!free.length) { free = pool; }
+    if (weakL && weakL.length && Math.random() < 0.5) {
+      var w = free.filter(function (x) { return weakL.some(function (l) { return x.w.indexOf(l) >= 0; }); });
+      if (w.length) { return pick(w); }
+    }
+    return pick(free);
+  }
+  function letterChoices(ans, extra) {
+    var pool = prog.letters.length >= 4 ? prog.letters : DEFAULT_LETTERS;
+    var K = pool.filter(function (l) { return l !== ans; }), out = [ans], seen = {};
+    seen[ans] = 1;
+    var conf = (extra || '') + (CONF[ans] || '');
+    for (var i = 0; i < conf.length && out.length < 3; i++) {
+      var c = conf.charAt(i);
+      if (!seen[c] && (K.indexOf(c) >= 0 || (extra || '').indexOf(c) >= 0)) { seen[c] = 1; out.push(c); }
+    }
+    shuffle(K);
+    for (var j = 0; j < K.length && out.length < 4; j++) { if (!seen[K[j]]) { seen[K[j]] = 1; out.push(K[j]); } }
+    return shuffle(out).map(function (l) { return { v: l, l: l, t: 'letter' }; });
+  }
+  function artOf(x) { return x.a === 'un' ? 'un' : x.a === 'o' ? 'o' : 'niște'; }
+  function sentenceP(x, type) {
+    var T = type === 'q' ? pick(QUEST) : type === 'e' ? pick(EXCL) : pick(STMT), phrase = artOf(x) + ' ' + x.w;
+    return { text: T.replace('{A}', phrase), head: T.split(' {A}')[0], phrase: phrase };
+  }
+  function sentence(x, type) { return sentenceP(x, type).text; }
+  function wrongSplits(x) {
+    var w = x.w, cuts = [], pos = 0, out = {}, good = x.s.join('-');
+    x.s.forEach(function (sy, i) { pos += sy.length; if (i < x.s.length - 1) { cuts.push(pos); } });
+    function mk(cs) {
+      cs = cs.slice().sort(function (a, b) { return a - b; });
+      var parts = [], prev = 0;
+      for (var i = 0; i < cs.length; i++) { if (cs[i] <= prev || cs[i] >= w.length) { return null; } parts.push(w.slice(prev, cs[i])); prev = cs[i]; }
+      parts.push(w.slice(prev));
+      return parts;
+    }
+    function vowelEach(parts) { return parts.every(function (pt) { return pt.split('').some(function (c) { return VOWELS.indexOf(c) >= 0; }); }); }
+    var cand = [];
+    cuts.forEach(function (c, i) {
+      [c - 1, c + 1].forEach(function (nc) { var cs = cuts.slice(); cs[i] = nc; cand.push(mk(cs)); });
+      if (cuts.length > 1) { var cs2 = cuts.slice(); cs2.splice(i, 1); cand.push(mk(cs2)); }
+    });
+    for (var t = 1; t < w.length; t++) { if (cuts.indexOf(t) < 0 && Math.random() < 0.3) { cand.push(mk(cuts.concat([t]))); } }
+    var nice = cand.filter(function (pp) { return pp && vowelEach(pp); }), rest = cand.filter(function (pp) { return pp && !vowelEach(pp); });
+    shuffle(nice).concat(shuffle(rest)).forEach(function (pp) { var s = pp.join('-'); if (s !== good) { out[s] = 1; } });
+    return Object.keys(out);
+  }
+  function picChoices(x, pool, sameStart) {
+    var others = okWords().filter(function (o) { return o.e !== x.e && o.w !== x.w; });
+    if (others.length < 6) { others = WORDS.filter(function (o) { return o.e !== x.e && o.w !== x.w; }); }
+    var near = sameStart ? shuffle(others.filter(function (o) { return o.w.charAt(0) === x.w.charAt(0); })) : [];
+    var rest = shuffle(others.filter(function (o) { return near.indexOf(o) < 0; }));
+    var picked = [x], seenE = {}; seenE[x.e] = 1;
+    near.concat(rest).forEach(function (o) { if (picked.length < 4 && !seenE[o.e]) { seenE[o.e] = 1; picked.push(o); } });
+    return shuffle(picked).map(function (o) { return { v: o.w, l: o.e, t: 'pic' }; });
+  }
+  var ASYL_I = /[^aeiouăâî]i$/;
+  function makeRoProblem(kind, level, used, weakL, forceW) {
+    var p = { subj: 'ro', kind: kind, level: level }, x;
+    var forced = forceW ? WORDS.filter(function (o) { return o.w === forceW; })[0] : null;
+    function pw(pool, u, wl) { return forced || pickWord(pool, u, wl); }
+    if (kind === 'first' || kind === 'last') {
+      x = pw(roPool(level, function (o) { return kind === 'first' || !ASYL_I.test(o.w); }), used, weakL);
+      p.ans = kind === 'first' ? x.w.charAt(0) : x.w.charAt(x.w.length - 1);
+      p.L = p.ans; p.choices = letterChoices(p.ans); p.cat = kind;
+    } else if (kind === 'count') {
+      x = pw(roPool(level, function (o) { return !GROUPS_RE.test(o.w) && !ASYL_I.test(o.w) && o.w.length <= 7; }), used, weakL);
+      var n = x.w.length, lo = Math.max(1, n - rnd(1, 2)), nums = [];
+      for (var i = lo; nums.length < 4; i++) { nums.push(i); }
+      p.ans = n; p.choices = shuffle(nums); p.cat = 'count';
+    } else if (kind === 'sylcount') {
+      x = pw(roPool(level), used);
+      p.ans = x.s.length; p.choices = [1, 2, 3, 4]; p.fixed = true; p.cat = 'sylcount';
+    } else if (kind === 'split') {
+      x = pw(roPool(level, function (o) { return o.s.length >= 2 && o.w.length >= 4; }), used);
+      var wr = wrongSplits(x).slice(0, 2), good = x.s.join('-');
+      if (wr.length < 2) { wr.push(x.w); }
+      p.ans = good; p.cat = 'split';
+      p.choices = shuffle([good].concat(wr)).map(function (s) { return { v: s, l: s, t: 'text' }; });
+    } else if (kind === 'sylmiss') {
+      x = pw(roPool(level, function (o) { return o.s.length >= 2; }), used);
+      var mi = rnd(0, x.s.length - 1), sy = x.s[mi], cands = {}, list = [sy];
+      okWords().forEach(function (o) { o.s.forEach(function (s) { if (s !== sy && x.s.indexOf(s) < 0) { cands[s] = 1; } }); });
+      var cl = shuffle(Object.keys(cands)), same = cl.filter(function (s) { return s.length === sy.length; });
+      same.concat(cl).forEach(function (s) { if (list.length < 4 && list.indexOf(s) < 0) { list.push(s); } });
+      p.miss = mi; p.ans = sy; p.cat = 'sylmiss';
+      p.choices = shuffle(list).map(function (s) { return { v: s, l: s, t: 'text' }; });
+    } else if (kind === 'read') {
+      x = pw(roPool(level), used);
+      p.ans = x.w; p.cat = level === 1 ? 'read1' : 'read2';
+      p.choices = picChoices(x, null, level >= 2);
+    } else if (kind === 'readsent') {
+      x = pw(roPool(level, function (o) { return o.a !== 'x'; }), used);
+      p.sent = sentence(x, pick(['s', 's', 'q', 'e'])); p.ans = x.w; p.cat = 'readsent';
+      p.choices = picChoices(x, null, true);
+    } else if (kind === 'lit' || kind === 'litdia') {
+      var dia = kind === 'litdia';
+      x = pw(roPool(level, function (o) { return dia ? /[ăâîșț]/.test(o.w) : o.w.length >= 3; }), used, weakL);
+      var idx = [];
+      for (var k = 0; k < x.w.length; k++) {
+        var ch = x.w.charAt(k);
+        if (dia ? 'ăâîșț'.indexOf(ch) >= 0 : (level === 1 || k > 0)) { idx.push(k); }
+      }
+      p.pos = pick(idx); p.ans = x.w.charAt(p.pos); p.L = p.ans; p.cat = dia ? 'litdia' : 'lit';
+      var extra = { 'ă': 'aâ', 'â': 'ăî', 'î': 'iâ', 'ș': 's', 'ț': 't' }[p.ans] || '';
+      p.choices = letterChoices(p.ans, extra);
+    } else if (kind === 'build') {
+      x = pw(roPool(level, function (o) { return level === 1 ? o.s.length === 2 : o.s.length >= 3; }), used);
+      p.pieces = x.s.slice(); p.cat = p.pieces.length <= 2 ? 'build1' : 'build2'; p.ans = x.w;
+      var tiles = p.pieces.slice();
+      if (level >= 2) {
+        var ds = shuffle(okWords().filter(function (o) { return o.w !== x.w; })).map(function (o) { return pick(o.s); })
+          .filter(function (s) { return p.pieces.indexOf(s) < 0; });
+        if (ds.length) { tiles.push(ds[0]); }
+      }
+      p.tiles = shuffle(tiles);
+      if (p.tiles.slice(0, p.pieces.length).join('') === p.pieces.join('')) { p.tiles.reverse(); }
+    } else if (kind === 'buildsent') {
+      x = pw(roPool(level, function (o) { return o.a !== 'x'; }), used);
+      p.sent = sentence(x, 's'); p.pieces = p.sent.split(' '); p.ans = p.sent; p.cat = 'buildsent';
+      p.tiles = shuffle(p.pieces.slice());
+      if (p.tiles.join(' ') === p.sent) { p.tiles.reverse(); }
+    } else if (kind === 'nwords') {
+      x = pw(roPool(level, function (o) { return o.a !== 'x'; }), used);
+      var sp = sentenceP(x, pick(['s', 's', 'q', 'e']));
+      p.sent = sp.text; p.segs = [sp.head, sp.phrase];
+      p.ans = p.sent.replace(/[.?!]/g, '').split(' ').length; p.cat = 'nwords';
+      p.choices = [3, 4, 5, 6]; p.fixed = true;
+    } else if (kind === 'punct') {
+      x = pw(roPool(level, function (o) { return o.a !== 'x'; }), used);
+      var ty = pick(['s', 'q', 'e']);
+      p.sent = sentence(x, ty); p.ans = p.sent.slice(-1); p.cat = 'punct';
+      p.choices = [{ v: '.', l: '.', t: 'letter' }, { v: '?', l: '?', t: 'letter' }, { v: '!', l: '!', t: 'letter' }]; p.fixed = true;
+    } else {
+      x = pw(roPool(level, function (o) { return o.a !== 'x'; }), used);
+      var s = sentence(x, 's');
+      p.sent = s; p.ans = 'ok'; p.cat = 'correct';
+      p.choices = shuffle([
+        { v: 'ok', l: s, t: 'text' },
+        { v: 'litera-mica', l: s.charAt(0).toLowerCase() + s.slice(1), t: 'text' },
+        { v: 'fara-semn', l: s.slice(0, -1), t: 'text' }
+      ]);
+    }
+    p.x = x; p.w = x.w;
+    p.q = kind + ': ' + (p.sent || x.w);
+    return p;
+  }
+  var RO_KINDS = {
+    rSun:  { 1: ['first'], 2: ['first', 'last'], 3: ['last', 'count'] },
+    rSil:  { 1: ['sylcount'], 2: ['split', 'sylcount'], 3: ['sylmiss', 'split'] },
+    rCit:  { 1: ['read'], 2: ['read'], 3: ['readsent', 'read'] },
+    rLit:  { 1: ['lit'], 2: ['lit', 'litdia'], 3: ['litdia', 'lit'] },
+    rForm: { 1: ['build'], 2: ['build'], 3: ['buildsent', 'build'] },
+    rProp: { 1: ['nwords'], 2: ['punct', 'nwords'], 3: ['correct', 'punct'] }
+  };
+  RO_KINDS.rMix = {};
+  [1, 2, 3].forEach(function (lv) {
+    var all = [];
+    Object.keys(RO_KINDS).forEach(function (m) { if (m !== 'rMix') { all = all.concat(RO_KINDS[m][lv]); } });
+    RO_KINDS.rMix[lv] = all.filter(function (k, i) { return all.indexOf(k) === i; });
+  });
+  function makeRoRound(mode, level) {
+    var kinds = RO_KINDS[mode][level], used = {}, list = [], weakL = weakLetters(), weak = weakCats('ro', level), guard = 0;
+    while (list.length < ROUND && guard++ < 200) {
+      var kind = mode === 'rMix' ? pick(kinds) : kinds[list.length % kinds.length];
+      if (kinds.length > 1 && weak.length) {
+        var wk = kinds.filter(function (k) { return weak.some(function (c) { return c.indexOf(k) === 0; }); });
+        if (wk.length && Math.random() < 0.5) { kind = pick(wk); }
+      }
+      var p = makeRoProblem(kind, level, used, weakL);
+      if (used[p.w] && guard < 150) { continue; }
+      used[p.w] = 1;
+      list.push(p);
+    }
+    return { list: shuffle(list), weak: weak.concat(weakL.map(function (l) { return 'litera ' + l; })) };
+  }
+  function makeRound(mode, level) {
+    var made = subjOf(mode) === 'ro' ? makeRoRound(mode, level) : makeMathRound(mode, level);
+    var rv = reviewFor(mode, level);
+    if (rv.length) {
+      var keep = made.list.filter(function (p) { return !rv.some(function (r) { return r.q === p.q; }); }).slice(0, ROUND - rv.length);
+      made.list = shuffle(rv.concat(keep)); made.review = rv.length;
+    }
+    return made;
+  }
+  /* spaced review: a missed exercise comes back in a later round; right first time moves it up a box
+     (next round, then +1 day, then +3 days), and after the third box it counts as learned */
+  function specOf(p) {
+    return p.subj === 'ro' ? { subj: 'ro', kind: p.kind, w: p.w, level: p.level }
+      : { subj: 'mate', kind: p.kind, op: p.op, a: p.a, b: p.b, r: p.r, hideFirst: p.hideFirst, oe: p.obj ? p.obj.e : null, level: p.level };
+  }
+  function specKey(sp) { return JSON.stringify([sp.subj, sp.kind, sp.op, sp.a, sp.b, sp.r, sp.hideFirst, sp.w, sp.level]); }
+  function addDays(n) { var d = new Date(); d.setDate(d.getDate() + n); return dayKey(d); }
+  function reviewMiss(p) {
+    if (prog.parentMode || !p) { return; }
+    var sp = specOf(p), k = specKey(sp), e = prog.review.filter(function (x) { return x.k === k; })[0];
+    if (e) { e.box = 0; e.due = dayKey(new Date()); }
+    else { prog.review.push({ k: k, sp: sp, box: 0, due: dayKey(new Date()) }); if (prog.review.length > 40) { prog.review.shift(); } }
+  }
+  function reviewHit(p) {
+    var e = prog.review.filter(function (x) { return x.k === p.review; })[0];
+    if (!e) { return; }
+    e.box++;
+    if (e.box >= 3) { prog.review = prog.review.filter(function (x) { return x !== e; }); return; }
+    e.due = addDays(e.box === 1 ? 1 : 3);
+  }
+  function kindFits(mode, sp) {
+    if (sp.subj === 'ro') { return !!(RO_KINDS[mode] && RO_KINDS[mode][sp.level] && RO_KINDS[mode][sp.level].indexOf(sp.kind) >= 0); }
+    if (subjOf(mode) !== 'mate') { return false; }
+    if (mode === 'add') { return sp.kind === 'calc' && sp.op === '+'; }
+    if (mode === 'sub') { return sp.kind === 'calc' && sp.op === '-'; }
+    if (mode === 'mix') { return sp.kind === 'calc'; }
+    return sp.kind === mode;
+  }
+  function reviewFor(mode, level) {
+    var today = dayKey(new Date()), out = [];
+    prog.review.forEach(function (e) {
+      if (out.length >= 2 || e.sp.level !== level || e.due > today || !kindFits(mode, e.sp)) { return; }
+      var p = e.sp.subj === 'ro' ? makeRoProblem(e.sp.kind, level, {}, null, e.sp.w) : makeProblem(e.sp.kind, e.sp.op, level, e.sp);
+      p.review = e.k; out.push(p);
+    });
+    return out;
+  }
+
+  /* ---------- hints ---------- */
+  function dots(n, cls, crossedFrom, emptyFrom) {
+    var h = '';
+    for (var i = 0; i < n; i++) {
+      var extra = (crossedFrom !== undefined && crossedFrom !== null && i >= crossedFrom) ? ' mg-x' : '';
+      if (emptyFrom !== undefined && i >= emptyFrom) { extra = ' mg-empty'; }
+      h += '<span class="mg-dot ' + cls + extra + '"></span>';
+      if ((i + 1) % 5 === 0 && i + 1 < n) { h += '<span class="mg-gap"></span>'; }
+    }
+    return '<span class="mg-dots">' + h + '</span>';
+  }
+  function blocks(n, cls) {
+    var t = Math.floor(n / 10), u = n % 10, h = '';
+    for (var i = 0; i < t; i++) { h += '<span class="mg-ten ' + cls + '"></span>'; }
+    if (t && u) { h += '<span class="mg-gap"></span>'; }
+    for (var j = 0; j < u; j++) { h += '<span class="mg-unit ' + cls + '"></span>'; }
+    return '<span class="mg-blocks">' + h + '<em>' + n + '</em></span>';
+  }
+  function calcTip(p) {
+    var a = p.a, b = p.b;
+    if (p.level === 1) {
+      return p.op === '+' ? 'Numără toate bulinele: mai întâi cele roz, apoi cele albastre.'
+                          : 'Pornești de la ' + a + ' buline și tai ' + b + '. Câte rămân?';
+    }
+    if (p.level === 2) {
+      if (p.op === '+') {
+        if (a < 10 && b < 10 && a + b > 10) {
+          var need = 10 - a;
+          return 'Fă mai întâi 10: ' + a + ' + ' + need + ' = 10, apoi 10 + ' + (b - need) + ' = ?';
+        }
+        var big = Math.max(a, b), small = Math.min(a, b);
+        if (small >= 10) { return 'Adună întâi zecile: ' + big + ' + 10 = ' + (big + 10) + ', apoi mai adaugi ' + (small - 10) + '.'; }
+        return 'Pornește de la ' + big + ' și mai numără ' + small + ' pași. Primul pas este ' + (big + 1) + ' (pe ' + big + ' nu-l mai numeri).';
+      }
+      if (b >= 10) { return 'Scade întâi 10: ' + a + ' − 10 = ' + (a - 10) + ', apoi ' + (a - 10) + ' − ' + (b - 10) + ' = ?'; }
+      var down = a - 10;
+      if (b > down && down > 0) { return 'Coboară mai întâi la 10: ' + a + ' − ' + down + ' = 10, apoi 10 − ' + (b - down) + ' = ?'; }
+      return 'Pornește de la ' + a + ' și numără înapoi ' + b + ' pași. Primul pas este ' + (a - 1) + '.';
+    }
+    var T = Math.floor(b / 10) * 10, U = b % 10;
+    if (p.op === '+') {
+      if (!T) { return 'Adună unitățile: ' + a + ' + ' + U + ' = ?'; }
+      return 'Mai întâi zecile: ' + a + ' + ' + T + ' = ' + (a + T) + (U ? ', apoi unitățile: ' + (a + T) + ' + ' + U + ' = ?' : '');
+    }
+    if (!T) { return 'Scade unitățile: ' + a + ' − ' + U + ' = ?'; }
+    return 'Mai întâi zecile: ' + a + ' − ' + T + ' = ' + (a - T) + (U ? ', apoi unitățile: ' + (a - T) + ' − ' + U + ' = ?' : '');
+  }
+  function calcPic(p) {
+    if (p.level < 3) {
+      return p.op === '+' ? dots(p.a, 'mg-d1') + '<b class="mg-hop">+</b>' + dots(p.b, 'mg-d2') : dots(p.a, 'mg-d1', p.a - p.b);
+    }
+    return blocks(p.a, 'mg-d1') + '<b class="mg-hop">' + opSym(p.op) + '</b>' + blocks(p.b, 'mg-d2');
+  }
+  function blankWord(w, pos) { return w.slice(0, pos) + '_' + w.slice(pos + 1); }
+  function sylHTML(x) {
+    return x.s.map(function (s, i) { return '<span class="mg-syl mg-s' + (i % 3) + '">' + esc(s) + '</span>'; }).join('<b>-</b>');
+  }
+  function roHint(p) {
+    var x = p.x, tip = '', pic = '';
+    var k = p.kind;
+    if (k === 'first' || k === 'last') {
+      pic = '<div class="mg-word mg-word-s">' + esc(blankWord(x.w, k === 'first' ? 0 : x.w.length - 1)) + '</div>';
+      tip = 'Spune cuvântul rar: ' + x.s.join(' ... ') + '. Ce auzi ' + (k === 'first' ? 'la început?' : 'la sfârșit?');
+      speak(x.s, true);
+    } else if (k === 'count') {
+      pic = '<div class="mg-word mg-word-s">' + esc(x.w) + '</div>';
+      tip = 'Spune cuvântul foarte rar și ridică un deget la fiecare sunet. O literă = un sunet.';
+      speak(x.s, true);
+    } else if (k === 'sylcount') {
+      tip = 'Spune cuvântul și bate din palme la fiecare silabă. 👏'; speak(x.s, true);
+    } else if (k === 'split') {
+      tip = 'Fiecare silabă are o vocală: a, e, i, o, u, ă, â, î. Ascultă: ' + x.s.join(' ... '); speak(x.s, true);
+    } else if (k === 'sylmiss') {
+      tip = 'Spune tot cuvântul. Ce bucată lipsește?'; speak(x.s, true);
+    } else if (k === 'read') {
+      pic = '<div class="mg-word mg-word-s">' + sylHTML(x) + '</div>'; tip = 'Citește pe silabe, apoi spune tot cuvântul.';
+    } else if (k === 'readsent') {
+      tip = 'Citește încet, cuvânt cu cuvânt. Ultimul cuvânt îți spune ce e în poză: „' + x.w + '”.';
+      pic = '<div class="mg-word mg-word-s">' + sylHTML(x) + '</div>';
+    } else if (k === 'lit' || k === 'litdia') {
+      tip = k === 'litdia' ? 'Ascultă bine: ă ca în „măr”, â și î ca în „pâine”, ș ca în „șarpe”, ț ca în „rață”.' : 'Ascultă cuvântul rar și gândește-te ce sunet lipsește.';
+      speak(x.s, true);
+    } else if (k === 'build') {
+      pic = '<div class="mg-word mg-word-s mg-faint">' + sylHTML(x) + '</div>'; tip = 'Uite cum se scrie. Apasă silabele în ordine.';
+      speak(x.s, true);
+    } else if (k === 'buildsent') {
+      tip = 'Propoziția începe cu cuvântul cu literă mare și se termină cu cuvântul care are punct.';
+    } else if (k === 'nwords') {
+      pic = '<div class="mg-sent mg-sent-s">' + p.sent.split(' ').map(function (w, i) { return '<span class="mg-wbox mg-s' + (i % 3) + '">' + esc(w) + '</span>'; }).join(' ') + '</div>';
+      tip = 'Pune degetul pe fiecare cuvânt și numără.';
+    } else if (k === 'punct') {
+      tip = 'Când spunem ceva: punct (.). Când întrebăm: semnul întrebării (?). Când strigăm de bucurie sau ne mirăm: semnul exclamării (!).';
+    } else {
+      tip = 'Propoziția începe cu literă mare și se termină cu un semn: punct, semnul întrebării sau al exclamării.';
+    }
+    return pic + '<div class="mg-tip">💡 ' + esc(tip) + '</div>';
+  }
+  function hintHTML(p) {
+    if (p.subj === 'ro') { return roHint(p); }
+    var pic = '', tip = '', cls = p.level === 3 ? ' mg-pic-b' : '';
+    if (p.kind === 'calc' || p.kind === 'story') {
+      pic = calcPic(p); tip = calcTip(p);
+    } else if (p.kind === 'missing') {
+      if (p.op === '+') {
+        if (p.level < 3) { pic = p.hideFirst ? dots(p.c, 'mg-d1', null, p.b) : dots(p.c, 'mg-d1', null, p.a); }
+        tip = p.hideFirst ? 'Ce număr adunat cu ' + p.b + ' dă ' + p.c + '? Încearcă: ' + p.c + ' − ' + p.b + '.'
+                          : 'Pornește de la ' + p.a + ' și numără până la ' + p.c + '. Câți pași ai făcut?';
+      } else {
+        if (p.level < 3) { pic = p.hideFirst ? '' : dots(p.a, 'mg-d1', p.c); }
+        tip = p.hideFirst ? 'Dacă iei ' + p.b + ' și rămân ' + p.c + ', la început erau ' + p.c + ' + ' + p.b + '.'
+                          : 'Câte trebuie să tai din ' + p.a + ' ca să rămână ' + p.c + '? Numără de la ' + p.c + ' până la ' + p.a + '.';
+      }
+    } else {
+      pic = calcPic(p);
+      tip = 'Calculează întâi ' + p.a + ' ' + opSym(p.op) + ' ' + p.b + ' = ?, apoi compară cu ' + p.r + '. Ciocul crocodilului 🐊 se deschide spre numărul mai mare: 3 < 5, 5 > 3.';
+    }
+    return (pic ? '<div class="mg-pic' + cls + '">' + pic + '</div>' : '') + '<div class="mg-tip">💡 ' + esc(tip) + '</div>';
+  }
+  var RO_BUBBLES = { first: 'Cu ce sunet începe cuvântul?', last: 'Cu ce sunet se termină cuvântul?', count: 'Câte sunete are cuvântul?',
+    sylcount: 'Câte silabe are? Bate din palme!', split: 'Cum se desparte în silabe?', sylmiss: 'Ce silabă lipsește?',
+    read: 'Citește cuvântul și alege poza!', readsent: 'Citește propoziția și alege poza!', lit: 'Ce literă lipsește?',
+    litdia: 'Ce literă lipsește?', build: 'Formează cuvântul: apasă silabele în ordine!',
+    buildsent: 'Formează propoziția: apasă cuvintele în ordine!', nwords: 'Câte cuvinte are propoziția?',
+    punct: 'Ce semn punem la sfârșit?', correct: 'Care propoziție e scrisă corect?' };
+  var RO_SAY = { read: 'Citește și alege poza potrivită.', readsent: 'Citește și alege poza potrivită.',
+    buildsent: 'Pune cuvintele în ordine, ca să faci o propoziție.', punct: 'Ce semn punem la sfârșitul propoziției?',
+    correct: 'Care propoziție este scrisă corect?' };
+  var SAYS = {
+    nudge: 'Te-ai blocat? Apasă pe Ajutor!', near: 'Foarte aproape! Mai numără o dată, cu atenție.',
+    reveal: 'Uite răspunsul corect. Apasă-l!', quest: 'Misiune îndeplinită!', badge: 'Ai câștigat o insignă nouă!',
+    hatch: 'Oul s-a deschis!', grow: 'Prietenul tău a crescut!', chest: 'Ai deschis cutia cu surprize!',
+    chestTap: 'Atinge cutia ca s-o deschizi!', prize: 'Ai câștigat un premiu! Arată-i mamei sau tatei.',
+    allq: 'Toate misiunile de azi! Ai primit o cutie bonus!', newpet: 'Ai un prieten nou! El crește cu fiecare exercițiu rezolvat.',
+    coins: 'Mai ai nevoie de câteva monede. Hai să mai rezolvăm exerciții!', bought: 'Ce frumos! Îi stă foarte bine!',
+    vtest: 'Bună! Eu sunt vocea care citește. Hai să ne jucăm!', pause: 'Ai lucrat mult azi. E un moment bun pentru o pauză!',
+    timeup: 'Timpul s-a terminat!', done: 'Gata runda! Hai să vedem ce ai câștigat.'
+  };
+  var MATH_SAY = ['Cât face', 'plus', 'minus', 'cât', 'fac', 'și', 'de', 'Ce semn punem între', 'Mai mic, egal sau mai mare?', 'Ce număr lipsește?'];
+  function speech(p) {
+    if (p.subj === 'ro') {
+      var k = p.kind;
+      if (RO_SAY[k]) { return [RO_SAY[k]]; }
+      if (k === 'nwords') { return p.segs; }
+      return [p.x.w];
+    }
+    if (p.kind === 'story') { return p.segs; }
+    var ow = p.op === '+' ? 'plus' : 'minus';
+    var w = function (x) { return x === '?' ? 'cât' : x === '+' ? 'plus' : x === '−' ? 'minus' : x === '=' ? 'fac' : String(x); };
+    if (p.kind === 'compare') { return ['Ce semn punem între', String(p.a), ow, String(p.b), 'și', String(p.r), 'Mai mic, egal sau mai mare?']; }
+    if (p.kind === 'missing') { return ['Ce număr lipsește?'].concat(p.parts.map(w)); }
+    return ['Cât face', String(p.a), ow, String(p.b)];
+  }
+  /* every text the voice can say, grouped by audio pack (read by the audio build script through the test hook) */
+  function audioInventory() {
+    var ro = {}, syl = {}, sent = {}, mate = {};
+    function add(o, t) { t = spoken(t); if (t) { o[t] = 1; } }
+    WORDS.forEach(function (x) {
+      add(ro, x.w);
+      x.s.forEach(function (y) { add(syl, y); });
+      if (x.a !== 'x') { add(sent, artOf(x) + ' ' + x.w); }
+    });
+    STMT.concat(QUEST, EXCL).forEach(function (T) {
+      add(sent, T.split(' {A}')[0]);
+      T.replace('{A}', '').split(' ').forEach(function (wd) { add(sent, wd.replace(/[.,!?]+$/, '')); });
+    });
+    ['un', 'o', 'niște'].forEach(function (wd) { add(sent, wd); });
+    [RO_BUBBLES, RO_SAY, SAYS].forEach(function (o) { Object.keys(o).forEach(function (k) { add(ro, o[k]); }); });
+    PRAISE.concat(ENCOURAGE).forEach(function (t) { add(ro, t); });
+    for (var n = 0; n <= 120; n++) { add(mate, String(n)); }
+    MATH_SAY.forEach(function (t) { add(mate, t); });
+    OBJECTS.forEach(function (ob) {
+      add(mate, ob.pl);
+      STORY_ADD.concat(STORY_SUB).forEach(function (tpl) { tpl.forEach(function (sn) { sn.forEach(function (tok) { if (tok !== 'A' && tok !== 'b') { add(mate, tok.replace('{pl}', ob.pl)); } }); }); });
+    });
+    return { ro: Object.keys(ro), syl: Object.keys(syl), sent: Object.keys(sent), mate: Object.keys(mate) };
+  }
+  var AUTO_SAY = { first: 1, last: 1, count: 1, sylcount: 1, lit: 1, litdia: 1, sylmiss: 1, build: 1 };
+
+  /* ---------- state ---------- */
+  var S = { screen: 'home', subj: 'mate', mode: 'add', level: 1, queue: [], idx: 0, score: 0, streak: 0, tries: 0, locked: false,
+            newSticker: null, t0: 0, qStart: 0, rec: null, cur: null, lastTime: 0, record: false, built: 0, used: {},
+            limit: 0, timedOut: false, nudged: false, rankPlace: 0, limitMsg: '' };
+  var lastMode = { mate: 'add', ro: 'rSun' };
+  if (prog.last.mode && MODES[prog.last.mode]) {
+    S.mode = prog.last.mode; S.subj = subjOf(S.mode); S.level = prog.last.level || 1; lastMode[S.subj] = S.mode;
+  }
+  function dayKey(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+  function daysInfo() {
+    var days = {}, today = dayKey(new Date()), n = 0;
+    prog.history.filter(real).forEach(function (r) { var k = String(r.ts).slice(0, 10); days[k] = (days[k] || 0) + 1; });
+    var d = new Date();
+    if (!days[today]) { d.setDate(d.getDate() - 1); }
+    while (days[dayKey(d)]) { n++; d.setDate(d.getDate() - 1); }
+    return { streak: n, today: days[today] || 0 };
+  }
+
+  function mascot() {
+    if (prog.pet && prog.pet.kind && petStage() >= 1) { return petInfo().e; }
+    return prog.stickers.length ? prog.stickers[prog.stickers.length - 1] : '🦄';
+  }
+  function hello() { return (prog.name ? 'Salut, ' + esc(prog.name) + '!' : 'Salut!') + ' ' + SUBJ[S.subj].hello; }
+
+  /* ---------- time limit for "contra timp": from her own pace on this mode + level ---------- */
+  function defaultPerQ(mode, level) {
+    var base = subjOf(mode) === 'ro' ? [0, 14, 20, 28] : [0, 10, 18, 25];
+    var f = (mode === 'story' || mode === 'rProp' || mode === 'rForm') ? 1.8 : (mode === 'compare' || mode === 'rCit') ? 1.3 : 1;
+    return base[level] * f;
+  }
+  function limitFor(mode, level) {
+    var key = mode + level;
+    if (prog.limits[key]) { return Math.min(900, Math.max(30, prog.limits[key])); }
+    var ms = [];
+    prog.history.filter(real).filter(function (r) { return r.mode === mode && r.level === level; }).slice(-4).forEach(function (r) {
+      (r.items || []).forEach(function (it) { if (it.first && !it.retry && it.ms) { ms.push(it.ms); } });
+    });
+    var perQ = ms.length >= 8 ? median(ms) / 1000 * 1.35 : defaultPerQ(mode, level);
+    return Math.min(900, Math.max(40, round5(perQ * ROUND)));
+  }
+
+  /* ---------- level advice, from the last rounds of this mode ---------- */
+  function advice() {
+    var rounds = prog.history.filter(real).filter(function (r) { return r.mode === S.mode && r.level === S.level; }).slice(-3);
+    var lv = lvInfo(S.subj, S.level);
+    if (rounds.length >= 3 && S.level < 3 && rounds.every(function (r) { return r.score >= 9; })) {
+      return { text: 'Ai luat 3 stele de 3 ori la rând! Ești gata pentru nivelul ' + lvInfo(S.subj, S.level + 1).label + '? 🚀', to: S.level + 1 };
+    }
+    var last2 = rounds.slice(-2);
+    if (last2.length === 2 && S.level > 1 && last2.every(function (r) { return r.score <= 4; })) {
+      return { text: 'Hai să exersăm puțin la nivelul ' + lvInfo(S.subj, S.level - 1).label + ', apoi revenim la ' + lv.label + '! 💪', to: S.level - 1 };
+    }
+    return null;
+  }
+
+  /* ---------- leaderboard: fastest rounds with at least 7 right, per mode + level ---------- */
+  function board(mode, level) {
+    return prog.history.filter(real).filter(function (r) { return r.mode === mode && r.level === level && r.score >= 7 && !r.timedOut && (r.timer || (r.timeMode && r.timeMode !== 'off')); })
+      .sort(function (a, b) { return a.durationSec - b.durationSec || b.score - a.score; }).slice(0, 10);
+  }
+
+  /* ---------- rewards: coins, a pet that grows, a shop, surprise boxes, daily quests, badges, prizes from parents ----------
+     Coins reward effort (every solved exercise) and quality (first try, three stars). XP = every coin ever earned, so
+     spending never shrinks the pet. A surprise box after each real round is the variable reward; parent prizes tie the
+     game to something real. Parent-mode rounds earn nothing. */
+  var PETS = [{ k: 'cat', e: '🐱', n: 'Pisicuța' }, { k: 'dog', e: '🐶', n: 'Cățelușul' }, { k: 'uni', e: '🦄', n: 'Unicornul' },
+              { k: 'dragon', e: '🐲', n: 'Dragonul' }, { k: 'bunny', e: '🐰', n: 'Iepurașul' }, { k: 'panda', e: '🐼', n: 'Ursulețul panda' }];
+  var STAGES = [{ xp: 0, n: 'Ou' }, { xp: 15, n: 'Pui', s: 0.72 }, { xp: 120, n: 'Mic', s: 0.82 }, { xp: 350, n: 'Mare', s: 0.92 }, { xp: 800, n: 'Super', s: 1 }];
+  var SHOP = [
+    { id: 'h-bow', slot: 'hat', e: '🎀', n: 'Fundiță', p: 20 }, { id: 'h-flower', slot: 'hat', e: '🌸', n: 'Floare', p: 25 },
+    { id: 'h-cap', slot: 'hat', e: '🧢', n: 'Șapcă', p: 35 }, { id: 'h-grad', slot: 'hat', e: '🎓', n: 'Tocă', p: 60 },
+    { id: 'h-top', slot: 'hat', e: '🎩', n: 'Joben', p: 70 }, { id: 'h-crown', slot: 'hat', e: '👑', n: 'Coroană', p: 150 },
+    { id: 'g-read', slot: 'eyes', e: '👓', n: 'Ochelari', p: 30 }, { id: 'g-sun', slot: 'eyes', e: '🕶️', n: 'Ochelari de soare', p: 45 },
+    { id: 'i-balloon', slot: 'hold', e: '🎈', n: 'Balon', p: 15 }, { id: 'i-lolli', slot: 'hold', e: '🍭', n: 'Acadea', p: 20 },
+    { id: 'i-star', slot: 'hold', e: '⭐', n: 'Stea', p: 35 }, { id: 'i-gift', slot: 'hold', e: '🎁', n: 'Cadou', p: 45 },
+    { id: 'i-ice', slot: 'hold', e: '🍦', n: 'Înghețată', p: 55 }, { id: 'i-rainbow', slot: 'hold', e: '🌈', n: 'Curcubeu', p: 100 },
+    { id: 'b-forest', slot: 'bg', e: '🌳', n: 'Pădurea', p: 40, bg: 'linear-gradient(180deg,#ecfccb,#86efac)', deco: '🌳🍄🌼' },
+    { id: 'b-sea', slot: 'bg', e: '🌊', n: 'Marea', p: 60, bg: 'linear-gradient(180deg,#e0f2fe,#38bdf8)', deco: '🐚🐠⛵' },
+    { id: 'b-castle', slot: 'bg', e: '🏰', n: 'Castelul', p: 90, bg: 'linear-gradient(180deg,#fdf2f8,#f9a8d4)', deco: '🏰✨🌸' },
+    { id: 'b-space', slot: 'bg', e: '🚀', n: 'Spațiul', p: 120, bg: 'linear-gradient(180deg,#4338ca,#0f172a)', deco: '⭐🌙🚀' },
+    { id: 'b-rainbow', slot: 'bg', e: '🌈', n: 'Curcubeul', p: 160, bg: 'linear-gradient(180deg,#fecaca,#fde68a,#bbf7d0,#bfdbfe,#ddd6fe)', deco: '🌈☁️⭐' }
+  ];
+  var SLOTS = [['hat', 'Pălării'], ['eyes', 'Ochelari'], ['hold', 'Jucării'], ['bg', 'Locuri']];
+  var QUESTS = [
+    { id: 'rounds2', t: 'Joacă 2 runde', n: 2, f: function (d) { return d.rounds; } },
+    { id: 'ro', t: 'Fă o rundă la Română', n: 1, f: function (d) { return d.ro; } },
+    { id: 'mate', t: 'Fă o rundă la Matematică', n: 1, f: function (d) { return d.mate; } },
+    { id: 'streak5', t: '5 răspunsuri corecte din prima, la rând', n: 5, f: function (d) { return d.bestStreak; } },
+    { id: 'stars3', t: 'Ia 3 stele într-o rundă', n: 1, f: function (d) { return d.stars3; } },
+    { id: 'harder', t: 'Joacă o rundă la nivelul Mediu sau Greu', n: 1, f: function (d) { return d.harder; } },
+    { id: 'timed', t: 'Joacă o rundă cu ⏱ Cronometru sau ⏳ Contra timp', n: 1, f: function (d) { return d.timed; } },
+    { id: 'ex20', t: 'Rezolvă 20 de exerciții', n: 20, f: function (d) { return d.items; } }
+  ];
+  var BADGES = [
+    { id: 'first', e: '🎉', t: 'Prima rundă', f: function (a) { return a.rounds >= 1; } },
+    { id: 'r10', e: '🔟', t: '10 runde', f: function (a) { return a.rounds >= 10; } },
+    { id: 'r50', e: '🏅', t: '50 de runde', f: function (a) { return a.rounds >= 50; } },
+    { id: 'r100', e: '🏆', t: '100 de runde', f: function (a) { return a.rounds >= 100; } },
+    { id: 'ex100', e: '💯', t: '100 de exerciții', f: function () { return prog.solved >= 100; } },
+    { id: 'ex500', e: '🚀', t: '500 de exerciții', f: function () { return prog.solved >= 500; } },
+    { id: 'perfect', e: '🌟', t: 'O rundă perfectă', f: function (a) { return a.perfect >= 1; } },
+    { id: 'perfect5', e: '💎', t: '5 runde perfecte', f: function (a) { return a.perfect >= 5; } },
+    { id: 'days3', e: '🔥', t: '3 zile la rând', f: function () { return daysInfo().streak >= 3; } },
+    { id: 'days7', e: '🌋', t: '7 zile la rând', f: function () { return daysInfo().streak >= 7; } },
+    { id: 'allro', e: '🗺️', t: 'Toate jocurile de română', f: function (a) { return a.roModes >= 6; } },
+    { id: 'allmate', e: '🧭', t: 'Toate jocurile de mate', f: function (a) { return a.mateModes >= 6; } },
+    { id: 'hard', e: '🦸', t: '3 stele la nivelul Greu', f: function (a) { return a.hard3; } },
+    { id: 'hatch', e: '🐣', t: 'Oul a ieșit', f: function () { return petStage() >= 1; } },
+    { id: 'super', e: '✨', t: 'Prieten Super', f: function () { return petStage() >= 4; } },
+    { id: 'shop', e: '🛍️', t: 'Prima cumpărătură', f: function () { return prog.owned.length >= 1; } },
+    { id: 'quests', e: '🎯', t: 'Toate misiunile într-o zi', f: function () { return Object.keys(prog.questAll).length >= 1; } },
+    { id: 'review', e: '🧠', t: '10 greșeli reînvățate', f: function () { return (prog.learned || 0) >= 10; } }
+  ];
+  function petInfo() { for (var i = 0; i < PETS.length; i++) { if (PETS[i].k === prog.pet.kind) { return PETS[i]; } } return null; }
+  function petName() { var pi = petInfo(); return prog.pet.name || (pi ? pi.n : ''); }
+  function petStage() { if (!prog.pet.kind) { return 0; } var s = 0; STAGES.forEach(function (st, i) { if (prog.xp >= st.xp) { s = i; } }); return s; }
+  function shopItem(id) { for (var i = 0; i < SHOP.length; i++) { if (SHOP[i].id === id) { return SHOP[i]; } } return null; }
+  function petHTML(big) {
+    var pi = petInfo();
+    if (!pi) { return ''; }
+    var st = petStage(), bg = shopItem(prog.equip.bg);
+    var hat = shopItem(prog.equip.hat), eyes = shopItem(prog.equip.eyes), hold = shopItem(prog.equip.hold);
+    var body = st === 0 ? '<span class="mg-egg">🥚</span>' :
+      '<span class="mg-petbody" style="font-size:' + Math.round(STAGES[st].s * 100) + '%">' + pi.e +
+        (eyes ? '<span class="mg-acc mg-eyes">' + eyes.e + '</span>' : '') +
+        (hat ? '<span class="mg-acc mg-hat">' + hat.e + '</span>' : '') +
+        (hold ? '<span class="mg-acc mg-hold">' + hold.e + '</span>' : '') + '</span>';
+    return '<div class="mg-petbox' + (big ? ' mg-petbig' : '') + (st >= 4 ? ' mg-super' : '') + '" data-act="pet" style="background:' +
+      (bg ? bg.bg : 'linear-gradient(180deg,#fdf4ff,#ede9fe)') + '">' + (bg ? '<span class="mg-deco">' + bg.deco + '</span>' : '') + body + '</div>';
+  }
+  function xpBar() {
+    var st = petStage(), next = STAGES[st + 1];
+    if (!prog.pet.kind) { return ''; }
+    if (!next) { return '<div class="mg-xp"><span style="width:100%"></span></div><small>A crescut cât se poate de mare! ✨</small>'; }
+    var cur = STAGES[st].xp, pct = Math.max(3, Math.min(100, Math.round((prog.xp - cur) / (next.xp - cur) * 100)));
+    return '<div class="mg-xp"><span style="width:' + pct + '%"></span></div><small>' +
+      (st === 0 ? 'Oul se clatină! Mai câștigă ' : 'Mai câștigă ') + (next.xp - prog.xp) + ' 💰 și ' + (st === 0 ? 'iese din ou!' : 'crește!') + '</small>';
+  }
+  function petCardHTML() {
+    var pi = petInfo();
+    if (!pi) {
+      return '<div class="mg-petpick"><h2>Alege-ți un prieten! 🥚</h2><p class="mg-sub">Îl primești ca ou. Iese din ou și crește cu fiecare exercițiu rezolvat.</p><div class="mg-row">' +
+        PETS.map(function (x) { return '<button class="mg-petopt" data-act="pickpet" data-v="' + x.k + '">' + x.e + '<small>' + x.n + '</small></button>'; }).join('') + '</div></div>';
+    }
+    return '<div class="mg-petcard">' + petHTML(false) +
+      '<div class="mg-petinfo"><b>' + esc(petName()) + '</b> <span class="mg-stage">' + STAGES[petStage()].n + '</span>' + xpBar() +
+      '<div class="mg-petrow"><span class="mg-coins">💰 ' + prog.coins + '</span><button class="mg-mini mg-buy" data-act="pet">🛍️ Magazin</button></div></div></div>';
+  }
+  function dayStats(t) {
+    var d = { rounds: 0, ro: 0, mate: 0, bestStreak: 0, stars3: 0, harder: 0, timed: 0, items: 0 };
+    prog.history.filter(real).forEach(function (r) {
+      if (String(r.ts).slice(0, 10) !== t) { return; }
+      d.rounds++;
+      if (subjOf(r.mode) === 'ro') { d.ro++; } else { d.mate++; }
+      d.bestStreak = Math.max(d.bestStreak, r.maxStreak || 0);
+      if (r.score >= 9) { d.stars3++; }
+      if (r.level >= 2) { d.harder++; }
+      if (r.timer || (r.timeMode && r.timeMode !== 'off')) { d.timed++; }
+      d.items += r.answered || 0;
+    });
+    return d;
+  }
+  function todayQuests() {
+    var t = dayKey(new Date()), h = 7;
+    for (var i = 0; i < t.length; i++) { h = (h * 31 + t.charCodeAt(i)) % 1000003; }
+    var pool = QUESTS.slice(), out = [];
+    while (out.length < 3) { out.push(pool.splice(h % pool.length, 1)[0]); h = Math.floor(h / 3) + 17; }
+    return out;
+  }
+  function questsDoneToday() { return (prog.questDone[dayKey(new Date())] || []).length; }
+  function checkQuests(pops) {
+    var t = dayKey(new Date()), done = prog.questDone[t] = prog.questDone[t] || [], d = dayStats(t);
+    todayQuests().forEach(function (q) {
+      if (done.indexOf(q.id) < 0 && q.f(d) >= q.n) {
+        done.push(q.id); prog.coins += 15; prog.xp += 15;
+        pops.push({ e: '🎯', t: SAYS.quest, s: q.t + ' · +15 💰', say: SAYS.quest });
+      }
+    });
+    if (done.length >= 3 && !prog.questAll[t]) {
+      prog.questAll[t] = 1; prog.chestQ.push('gold');
+      pops.push({ e: '🏆', t: 'Toate misiunile de azi!', s: 'Ai primit o cutie de aur în plus.', say: SAYS.allq });
+    }
+    Object.keys(prog.questDone).sort().slice(0, -10).forEach(function (k) { delete prog.questDone[k]; });
+  }
+  function badgeAgg() {
+    var a = { rounds: 0, perfect: 0, roModes: 0, mateModes: 0, hard3: false }, rm = {}, mm = {};
+    prog.history.filter(real).forEach(function (r) {
+      a.rounds++;
+      if (r.score === ROUND) { a.perfect++; }
+      if (r.level === 3 && r.score >= 9) { a.hard3 = true; }
+      if (subjOf(r.mode) === 'ro') { if (r.mode !== 'rMix') { rm[r.mode] = 1; } } else { mm[r.mode] = 1; }
+    });
+    a.roModes = Object.keys(rm).length; a.mateModes = Object.keys(mm).length;
+    return a;
+  }
+  function checkBadges(pops) {
+    var a = badgeAgg();
+    BADGES.forEach(function (b) {
+      if (!prog.badges[b.id] && b.f(a)) {
+        prog.badges[b.id] = dayKey(new Date()); prog.coins += 10; prog.xp += 10;
+        pops.push({ e: b.e, t: SAYS.badge, s: b.t + ' · +10 💰', say: SAYS.badge });
+      }
+    });
+  }
+  function checkPrizes(pops) {
+    prog.prizes.forEach(function (z) {
+      if (!z.given && !z.told && prog.xp - z.start >= z.target) {
+        z.told = true;
+        pops.push({ e: '🎁', t: 'Ai câștigat un premiu!', s: z.t + ' · Arată-i mamei sau tatei!', say: SAYS.prize });
+      }
+    });
+  }
+  function roundCoins(r) {
+    var c = 0;
+    r.items.forEach(function (it) { if (!it.retry) { c += it.first ? 2 : 1; } });
+    c += 5;
+    if (r.score >= 9) { c += 5; }
+    if (S.record) { c += 5; }
+    if (r.timeMode === 'down' && !r.timedOut && r.score >= 7) { c += 5; }
+    return c;
+  }
+  function grantRound(r, pops) {
+    var st0 = petStage(), c = roundCoins(r), t = dayKey(new Date());
+    prog.coins += c; prog.xp += c;
+    if (r.answered >= 5) { prog.chestQ.push(r.score >= 9 ? 'gold' : r.score >= 7 ? 'silver' : 'bronze'); }
+    prog.learned = (prog.learned || 0) + r.items.filter(function (it) { return it.rv && it.first && !it.retry; }).length;
+    prog.playMs[t] = (prog.playMs[t] || 0) + r.durationSec * 1000;
+    Object.keys(prog.playMs).sort().slice(0, -14).forEach(function (k) { delete prog.playMs[k]; });
+    if (prog.playMs[t] >= 20 * 60000 && !prog.breakShown[t]) {
+      prog.breakShown[t] = 1;
+      S.breakMsg = 'Ai lucrat ' + Math.round(prog.playMs[t] / 60000) + ' de minute azi. E un moment bun pentru o pauză: apă, joacă afară, apoi revii!';
+    }
+    checkQuests(pops); checkPrizes(pops);
+    var st1 = petStage();
+    if (prog.pet.kind && st1 > st0) {
+      pops.unshift({ pet: true, t: st1 === 1 ? SAYS.hatch : SAYS.grow, s: petName() + ' este acum: ' + STAGES[st1].n, say: st1 === 1 ? SAYS.hatch : SAYS.grow });
+    }
+    checkBadges(pops);
+    var merged = mergePops(pops); pops.length = 0; merged.forEach(function (x) { pops.push(x); });
+    if (prog.chestQ.length) { pops.push({ chest: true }); }
+    return c;
+  }
+  function mergePops(pops) {
+    var out = [], groups = {};
+    pops.forEach(function (p) {
+      var g = p.t === SAYS.badge ? 'badge' : p.t === SAYS.quest ? 'quest' : null;
+      if (!g) { out.push(p); return; }
+      if (!groups[g]) { groups[g] = { e: p.e, t: p.t, list: [], say: p.say }; out.push(groups[g]); }
+      groups[g].list.push(p.s); groups[g].e += groups[g].list.length > 1 ? p.e : '';
+    });
+    out.forEach(function (p) {
+      if (p.list) {
+        if (p.list.length > 1) { p.t = p.t === SAYS.badge ? 'Ai câștigat ' + p.list.length + ' insigne noi!' : p.list.length + ' misiuni îndeplinite!'; }
+        p.s = p.list.join(' · '); delete p.list;
+      }
+    });
+    return out;
+  }
+  function openChest() {
+    var tier = prog.chestQ.shift();
+    if (!tier) { return null; }
+    var r = Math.random(), res;
+    var lo = tier === 'gold' ? 15 : tier === 'silver' ? 10 : 5, hi = tier === 'gold' ? 40 : tier === 'silver' ? 25 : 15;
+    var gifts = SHOP.filter(function (x) { return prog.owned.indexOf(x.id) < 0 && x.p <= (tier === 'gold' ? 100 : 45); });
+    var left = STICKERS.filter(function (x) { return prog.stickers.indexOf(x) < 0; });
+    if (tier !== 'bronze' && gifts.length && r < (tier === 'gold' ? 0.3 : 0.12)) {
+      var it = pick(gifts); prog.owned.push(it.id); if (!prog.equip[it.slot]) { prog.equip[it.slot] = it.id; }
+      res = { e: it.e, t: 'Un cadou pentru ' + (petName() || 'prietenul tău') + ': ' + it.n + '!' };
+    } else if (left.length && r < 0.45) {
+      var st = pick(left); prog.stickers.push(st); res = { e: st, t: 'Un abțibild nou pentru album!' };
+    } else {
+      var n = rnd(lo, hi); prog.coins += n; prog.xp += n; res = { e: '💰', t: '+' + n + ' monede!' };
+    }
+    saveProg();
+    return res;
+  }
+  var TIER = { gold: 'de aur', silver: 'de argint', bronze: 'de bronz' };
+
+  /* modal pop-ups, one at a time (growing up, quests, badges, surprise boxes) */
+  var POP = { q: [] };
+  function popScreen() { return S.screen === 'end' || S.screen === 'home' || S.screen === 'pet'; }
+  function showPops(list) { POP.q = POP.q.concat(list); if (popScreen()) { nextPop(); } }
+  function nextPop() {
+    if (root.querySelector('.mg-ov') || !popScreen()) { return; }
+    var p = POP.q.shift();
+    if (!p) { return; }
+    var el = D.createElement('div');
+    el.className = 'mg-ov';
+    if (p.chest) {
+      if (!prog.chestQ.length) { return nextPop(); }
+      var tier = prog.chestQ[0];
+      el.innerHTML = '<div class="mg-ovbox mg-pop"><div class="mg-ove mg-chest mg-' + tier + '" data-act="chest">🎁</div>' +
+        '<h2>Cutia ' + TIER[tier] + ' cu surprize!</h2><p class="mg-sub">Atinge cutia ca s-o deschizi.</p></div>';
+      say(SAYS.chestTap);
+    } else {
+      el.innerHTML = '<div class="mg-ovbox mg-pop"><div class="mg-ove">' + (p.pet ? petHTML(true) : p.e) + '</div><h2>' + esc(p.t) + '</h2>' +
+        (p.s ? '<p class="mg-sub">' + esc(p.s) + '</p>' : '') + '<button class="mg-big mg-go" data-act="popok">Super! 🎉</button></div>';
+      sndWin(); confetti(50);
+      if (p.say) { say(p.say); }
+    }
+    root.appendChild(el);
+  }
+  function chestTap(el) {
+    if (el.classList.contains('mg-shake')) { return; }
+    el.classList.add('mg-shake'); sndTap();
+    setTimeout(function () {
+      var res = openChest(), box = root.querySelector('.mg-ovbox');
+      if (!box || !res) { var ov = root.querySelector('.mg-ov'); if (ov) { ov.parentNode.removeChild(ov); } return; }
+      box.innerHTML = '<div class="mg-ove mg-pop">' + res.e + '</div><h2>' + esc(res.t) + '</h2>' +
+        '<button class="mg-big mg-go" data-act="popok">Super! 🎉</button>';
+      sndWin(); confetti(80); say(SAYS.chest);
+    }, 900);
+  }
+  function closePop() {
+    var ov = root.querySelector('.mg-ov');
+    if (ov) { ov.parentNode.removeChild(ov); }
+    if (POP.q.length) { nextPop(); } else if (popScreen()) { render(); }
+  }
+  function goalsHTML() {
+    var t = dayKey(new Date()), d = dayStats(t), done = prog.questDone[t] || [];
+    var qs = todayQuests().map(function (q) {
+      var v = Math.min(q.n, q.f(d)), ok = done.indexOf(q.id) >= 0;
+      return '<div class="mg-quest' + (ok ? ' mg-done' : '') + '"><span class="mg-qi">' + (ok ? '✅' : '🎯') + '</span><div><b>' + esc(q.t) + '</b>' +
+        '<div class="mg-xp"><span style="width:' + Math.max(3, Math.round(v / q.n * 100)) + '%"></span></div><small>' + v + ' din ' + q.n + ' · +15 💰</small></div></div>';
+    }).join('');
+    var prizes = prog.prizes.filter(function (z) { return !z.given; }).map(function (z) {
+      var v = Math.max(0, Math.min(z.target, prog.xp - z.start));
+      return '<div class="mg-quest' + (v >= z.target ? ' mg-done' : '') + '"><span class="mg-qi">🎁</span><div><b>' + esc(z.t) + '</b>' +
+        '<div class="mg-xp"><span style="width:' + Math.max(3, Math.round(v / z.target * 100)) + '%"></span></div><small>' +
+        (v >= z.target ? 'Ai câștigat! Arată-i mamei sau tatei. 🎉' : v + ' din ' + z.target + ' 💰 câștigate') + '</small></div></div>';
+    }).join('');
+    var nb = 0, badges = BADGES.map(function (b) {
+      var has = !!prog.badges[b.id]; if (has) { nb++; }
+      return '<div class="mg-badge' + (has ? '' : ' mg-lock') + '"><span>' + (has ? b.e : '🔒') + '</span><small>' + esc(b.t) + '</small></div>';
+    }).join('');
+    return '<div class="mg-top"><button class="mg-mini" data-act="home">⬅ Înapoi</button><span class="mg-coins">💰 ' + prog.coins + '</span></div>' +
+      '<div class="mg-hero"><h1>🎯 Misiuni și insigne</h1><p class="mg-sub">Misiunile se schimbă în fiecare zi. Fă-le pe toate trei și primești o cutie de aur!</p></div>' +
+      '<h2>Misiunile de azi</h2>' + qs +
+      (prizes ? '<h2>🎁 Premii de la părinți</h2>' + prizes : '') +
+      '<h2>🏅 Insignele mele: ' + nb + ' din ' + BADGES.length + '</h2><div class="mg-badges">' + badges + '</div>';
+  }
+  function petScreenHTML() {
+    var pi = petInfo();
+    var top = '<div class="mg-top"><button class="mg-mini" data-act="home">⬅ Înapoi</button><span class="mg-coins">💰 ' + prog.coins + '</span></div>';
+    if (!pi) { return top + petCardHTML(); }
+    var shop = SLOTS.map(function (sl) {
+      return '<h2>' + sl[1] + '</h2><div class="mg-shop">' + SHOP.filter(function (x) { return x.slot === sl[0]; }).map(function (x) {
+        var own = prog.owned.indexOf(x.id) >= 0, on = prog.equip[x.slot] === x.id;
+        var btn = own ? '<button class="mg-mini" data-act="equip" data-v="' + x.id + '">' + (on ? 'Scoate' : 'Pune-i') + '</button>'
+                      : '<button class="mg-mini ' + (prog.coins >= x.p ? 'mg-buy' : 'mg-dis') + '" data-act="buy" data-v="' + x.id + '">💰 ' + x.p + '</button>';
+        return '<div class="mg-item' + (on ? ' mg-on' : '') + '"><span class="mg-ie">' + x.e + '</span><small>' + esc(x.n) + '</small>' + btn + '</div>';
+      }).join('') + '</div>';
+    }).join('');
+    return top + '<div class="mg-hero">' + petHTML(true) +
+      '<div class="mg-name"><label>Cum îl cheamă?</label><input class="mg-input" data-act="petname" maxlength="16" value="' + esc(prog.pet.name || '') + '" placeholder="' + esc(pi.n) + '"></div>' +
+      '<p class="mg-sub"><b>' + STAGES[petStage()].n + '</b></p>' + xpBar() + '</div>' +
+      '<p class="mg-tinfo">Cumpără-i lucruri cu monedele tale. Prietenul crește din toate monedele câștigate, chiar dacă le cheltui.</p>' + shop;
+  }
+
+  /* ---------- screens ---------- */
+  function subjTabs() {
+    return '<div class="mg-subj">' + Object.keys(SUBJ).map(function (k) {
+      return '<button class="mg-tab' + (S.subj === k ? ' mg-on' : '') + '" data-act="subj" data-v="' + k + '">' + SUBJ[k].icon + ' ' + SUBJ[k].label + '</button>';
+    }).join('') + '</div>';
+  }
+  function modeButtons(act) {
+    var m = '';
+    Object.keys(MODES).forEach(function (k) {
+      var x = MODES[k];
+      if (x.subj !== S.subj) { return; }
+      m += '<button class="mg-pick ' + x.color + (S.mode === k ? ' mg-on' : '') + '" data-act="' + act + '" data-v="' + k + '">' +
+           '<span class="mg-pick-i">' + x.icon + '</span>' + x.label +
+           (act === 'mode' ? '<span class="mg-best">' + new Array((prog.best[k + S.level] || 0) + 1).join('⭐') + '</span>' : '') + '</button>';
+    });
+    return m;
+  }
+  function levelButtons() {
+    var l = '', L = S.subj === 'ro' ? RLEVELS : LEVELS;
+    Object.keys(L).forEach(function (k) {
+      var x = L[k];
+      l += '<button class="mg-pick mg-c4' + (String(S.level) === k ? ' mg-on' : '') + '" data-act="level" data-v="' + k + '">' +
+           '<span class="mg-pick-i">' + x.icon + '</span>' + x.label + '<small>' + x.sub + '</small></button>';
+    });
+    return l;
+  }
+  function homeHTML() {
+    var adv = advice();
+    var tm = [['off', 'Fără timp'], ['up', '⏱ Cronometru'], ['down', '⏳ Contra timp']].map(function (t) {
+      return '<button class="mg-pill' + (prog.timeMode === t[0] ? ' mg-on' : '') + '" data-act="tmode" data-v="' + t[0] + '">' + t[1] + '</button>';
+    }).join('');
+    var tinfo = prog.timeMode === 'down' ? '<p class="mg-tinfo">Ai <b>' + mmss(limitFor(S.mode, S.level)) + '</b> pentru ' + ROUND + ' exerciții. Timpul se potrivește după cum lucrezi tu.</p>' :
+                prog.timeMode === 'up' && prog.bestTime[S.mode + S.level] ? '<p class="mg-tinfo">Recordul tău aici: <b>' + mmss(prog.bestTime[S.mode + S.level]) + '</b></p>' : '';
+    return '' +
+      '<div class="mg-top">' +
+        '<span class="mg-topr"><button class="mg-mini" data-act="album">📒 ' + prog.stickers.length + '/' + STICKERS.length + '</button>' +
+        '<button class="mg-mini" data-act="rank">🏆 Clasament</button>' +
+        '<button class="mg-mini" data-act="goals">🎯 Misiuni ' + questsDoneToday() + '/3</button>' +
+        (prog.chestQ.length ? '<button class="mg-mini mg-buy mg-wig" data-act="openchest">🎁 ' + prog.chestQ.length + '</button>' : '') + '</span>' +
+        '<span class="mg-topr">' +
+          '<button class="mg-mini" data-act="voice" title="Vocea">' + (prog.voiceOn ? '🗣️' : '🤐') + '</button>' +
+          '<button class="mg-mini" data-act="sound">' + (prog.sound ? '🔔' : '🔕') + '</button>' +
+          (D.documentElement.requestFullscreen ? '<button class="mg-mini" data-act="full" title="Ecran complet">⛶</button>' : '') +
+        '</span>' +
+      '</div>' +
+      (prog.parentMode ? '<div class="mg-banner">👪 Mod părinte: rundele tale nu intră în statistici și clasament. <button class="mg-link" data-act="pmodeoff">Oprește</button></div>' : '') +
+      '<div class="mg-hero"><h1>Școala cu Steluțe</h1>' +
+        '<p class="mg-sub">' + hello() + '</p></div>' + petCardHTML() +
+      '<div class="mg-name"><label>Cum te cheamă?</label>' +
+        '<input class="mg-input" data-act="name" maxlength="20" placeholder="Numele tău" value="' + esc(prog.name) + '"></div>' +
+      subjTabs() +
+      '<h2>Ce vrei să exersezi?</h2><div class="mg-row mg-row3">' + modeButtons('mode') + '</div>' +
+      '<h2>Cât de greu?</h2><div class="mg-row">' + levelButtons() + '</div>' +
+      (adv ? '<div class="mg-advice">' + esc(adv.text) + ' <button class="mg-mini" data-act="level" data-v="' + adv.to + '">Da, hai!</button></div>' : '') +
+      '<div class="mg-pills">' + tm + '</div>' + tinfo +
+      '<button class="mg-big mg-go" data-act="start">Hai să ne jucăm! ▶</button>' +
+      (prog.solved ? '<p class="mg-foot">' + (function () {
+        var di = daysInfo();
+        return 'Ai rezolvat deja ' + prog.solved + ' exerciții. ⭐' +
+          (di.streak >= 2 ? ' 🔥 ' + di.streak + ' zile la rând!' : '') +
+          (di.today ? ' Azi: ' + di.today + (di.today === 1 ? ' rundă.' : ' runde.') : '');
+      })() + '</p>' : '') +
+      '<p class="mg-foot"><button class="mg-link" data-act="parent">👪 Pentru părinți</button></p>';
+  }
+
+  function mathQuestionHTML(p) {
+    if (p.kind === 'story') {
+      var pics = '';
+      if (p.level < 3) {
+        var e = p.obj.e, i;
+        if (p.op === '+') {
+          for (i = 0; i < p.a; i++) { pics += '<span>' + e + '</span>'; }
+          pics += '<b class="mg-hop">+</b>';
+          for (i = 0; i < p.b; i++) { pics += '<span>' + e + '</span>'; }
+        } else {
+          for (i = 0; i < p.a; i++) { pics += '<span' + (i >= p.a - p.b ? ' class="mg-gone"' : '') + '>' + e + '</span>'; }
+        }
+      }
+      return '<div class="mg-story">' + esc(p.text) + '</div>' + (pics ? '<div class="mg-emo">' + pics + '</div>' : '') +
+             '<div class="mg-q mg-q-s"><span class="mg-qm" id="mg-res">?</span></div>';
+    }
+    var h = '';
+    p.parts.forEach(function (x) {
+      if (x === '?') { h += '<span class="mg-qm' + (p.kind === 'compare' ? ' mg-box' : '') + '" id="mg-res">?</span>'; }
+      else if (x === '+' || x === '−' || x === '=') { h += '<span class="mg-op">' + x + '</span>'; }
+      else { h += '<span>' + x + '</span>'; }
+    });
+    return '<div class="mg-q' + (p.kind === 'compare' ? ' mg-q-c' : '') + '">' + h + '</div>';
+  }
+  function slotsHTML(p) {
+    var h = '';
+    p.pieces.forEach(function (pc, i) {
+      h += '<span class="mg-slot' + (i < S.built ? ' mg-filled' : '') + '">' + (i < S.built ? esc(pc) : '&nbsp;') + '</span>';
+    });
+    return h;
+  }
+  function roQuestionHTML(p) {
+    var x = p.x, k = p.kind, pic = '<div class="mg-bigpic">' + x.e + '</div>';
+    if (k === 'first' || k === 'last' || k === 'count') { return pic + '<div class="mg-q mg-q-s"><span class="mg-qm" id="mg-res">?</span></div>'; }
+    if (k === 'sylcount') { return pic + '<div class="mg-word">' + esc(x.w) + '</div><div class="mg-q mg-q-s"><span class="mg-qm" id="mg-res">?</span></div>'; }
+    if (k === 'split') { return pic + '<div class="mg-word" id="mg-res">' + esc(x.w) + '</div>'; }
+    if (k === 'sylmiss') {
+      return pic + '<div class="mg-word">' + x.s.map(function (s, i) {
+        return i === p.miss ? '<span class="mg-qm mg-box" id="mg-res">?</span>' : esc(s);
+      }).join('<b class="mg-dash">-</b>') + '</div>';
+    }
+    if (k === 'read') { return '<div class="mg-word mg-word-b" id="mg-res">' + esc(x.w) + '</div>'; }
+    if (k === 'readsent' || k === 'nwords') { return '<div class="mg-sent" id="mg-res">' + esc(p.sent) + '</div>'; }
+    if (k === 'lit' || k === 'litdia') {
+      return pic + '<div class="mg-word">' + esc(x.w.slice(0, p.pos)) + '<span class="mg-qm mg-box" id="mg-res">?</span>' + esc(x.w.slice(p.pos + 1)) + '</div>';
+    }
+    if (k === 'build') { return pic + '<div class="mg-slots" id="mg-slots">' + slotsHTML(p) + '</div>'; }
+    if (k === 'buildsent') { return '<div class="mg-slots mg-slots-w" id="mg-slots">' + slotsHTML(p) + '</div>'; }
+    if (k === 'punct') { return '<div class="mg-sent">' + esc(p.sent.slice(0, -1)) + '<span class="mg-qm mg-box mg-blank" id="mg-res">&nbsp;</span></div>'; }
+    return '<div class="mg-sent mg-sent-s">Citește cu atenție toate trei.</div>';
+  }
+  function bubbleText(p) {
+    if (p.subj !== 'ro') {
+      return p.kind === 'compare' ? 'Pune semnul potrivit: <, = sau >' : p.kind === 'missing' ? 'Ce număr lipsește?' :
+             (S.idx === 0 && !p.retry ? 'Alege răspunsul corect!' : 'Cât face?');
+    }
+    return RO_BUBBLES[p.kind];
+  }
+  function chV(c) { return typeof c === 'object' ? c.v : c; }
+  function gameHTML() {
+    var p = S.queue[S.idx];
+    var total = S.queue.length;
+    var pct = Math.round(S.idx / total * 100);
+    var btns = '', gridCls = 'mg-grid';
+    if (p.kind === 'build' || p.kind === 'buildsent') {
+      p.tiles.forEach(function (t, i) {
+        btns += '<button class="mg-tile mg-a' + (i % 4) + (S.used[i] ? ' mg-used' : '') + '" data-act="tile" data-i="' + i + '"' + (S.used[i] ? ' disabled' : '') + '>' + esc(t) + '</button>';
+      });
+      gridCls = 'mg-tiles';
+    } else {
+      var anyText = false;
+      p.choices.forEach(function (c, i) {
+        var t = typeof c === 'object' ? c.t : 'num', lab = typeof c === 'object' ? c.l : c;
+        if (t === 'text') { anyText = true; }
+        btns += '<button class="mg-ans mg-a' + i + (t === 'text' ? ' mg-ans-t' : t === 'pic' ? ' mg-ans-p' : '') + '" data-act="answer" data-v="' + esc(chV(c)) + '">' + esc(lab) + '</button>';
+      });
+      if (p.choices.length === 3) { gridCls += ' mg-grid3'; }
+      if (anyText && (p.kind === 'correct' || p.kind === 'split')) { gridCls = 'mg-grid mg-grid1'; }
+    }
+    var stars = '';
+    for (var i = 0; i < S.score; i++) { stars += '⭐'; }
+    var timeEl = prog.timeMode === 'off' ? '' : '<span id="mg-time">' + timeText() + '</span> ';
+    return '' +
+      '<div class="mg-top">' +
+        '<button class="mg-mini" data-act="home">🏠 Meniu</button>' +
+        '<span class="mg-count">' + Math.min(S.idx + 1, total) + ' / ' + total + '</span>' +
+        '<span class="mg-streak">' + timeEl + (S.streak >= 2 ? '🔥 ' + S.streak : '') + '</span>' +
+      '</div>' +
+      '<div class="mg-bar"><span style="width:' + pct + '%"></span></div>' +
+      (p.retry ? '<div class="mg-retry">🔁 Hai să mai încercăm o dată pe asta!</div>' : '') +
+      '<div class="mg-card">' +
+        '<div class="mg-bubble" id="mg-msg">' + esc(bubbleText(p)) + '</div>' +
+        (p.subj === 'ro' ? roQuestionHTML(p) : mathQuestionHTML(p)) +
+        '<div class="mg-tools">' +
+          '<button class="mg-mini" data-act="speak">🔊 ' + (p.subj === 'ro' && AUTO_SAY[p.kind] ? 'Ascultă' : 'Citește') + '</button>' +
+          '<button class="mg-mini" data-act="hint" id="mg-hintbtn">💡 Ajutor</button>' +
+        '</div>' +
+        '<div class="mg-small" id="mg-novoice" hidden>🔇 Tableta nu are o voce în română, așa că nu citesc cu voce tare. Instrucțiuni în „👪 Pentru părinți”.</div>' +
+        '<div class="mg-hint" id="mg-hint" hidden></div>' +
+      '</div>' +
+      '<div class="' + gridCls + '">' + btns + '</div>' +
+      '<div class="mg-stars">' + stars + '</div>';
+  }
+  function timeText() {
+    var el = (Date.now() - S.t0) / 1000;
+    if (prog.timeMode === 'down') { return '⏳ ' + mmss(S.limit - el); }
+    return '⏱ ' + mmss(el);
+  }
+
+  function endHTML() {
+    var s = S.score, starsN = s >= 9 ? 3 : s >= 7 ? 2 : 1;
+    var big = '';
+    for (var i = 0; i < 3; i++) { big += '<span class="mg-bigstar' + (i < starsN ? ' mg-lit' : '') + '" style="animation-delay:' + (i * 0.25) + 's">⭐</span>'; }
+    var msg = s === ROUND ? 'Perfect! Toate corecte din prima!' : s >= 7 ? 'Foarte bine! Ești tare!' : s >= 4 ? 'Bine! Cu puțin exercițiu ajungi campioană!' : 'Ai lucrat frumos! Mai încercăm o dată?';
+    var stick = S.newSticker
+      ? '<div class="mg-new">Ai câștigat un abțibild nou!<div class="mg-sticker mg-pop">' + S.newSticker + '</div></div>'
+      : (s >= 7 ? '<div class="mg-new">Ai toată colecția de abțibilduri! 🏆</div>'
+                : '<div class="mg-new mg-soft">Fă cel puțin 7 din prima și câștigi un abțibild nou!</div>');
+    var time = '';
+    if (S.timedOut) { time = '<p class="mg-sub">⏳ Timpul s-a terminat! Ai rezolvat ' + S.rec.answered + ' din ' + ROUND + '. Data viitoare primești puțin mai mult timp.</p>'; }
+    else if (prog.timeMode !== 'off') { time = '<p class="mg-sub">⏱ Timp: <b>' + mmss(S.lastTime) + '</b>' + (S.record ? ' 🏅 Record nou!' : '') + '</p>'; }
+    if (S.limitMsg) { time += '<p class="mg-sub">' + esc(S.limitMsg) + '</p>'; }
+    var rk = S.rankPlace ? '<div class="mg-new">🏆 Locul ' + S.rankPlace + ' în clasament la ' + esc(MODES[S.mode].label) + ' · ' + esc(lvInfo(S.subj, S.level).label) + '!' +
+             ' <button class="mg-mini" data-act="rank">Vezi</button></div>' : '';
+    return '' +
+      '<div class="mg-hero"><div class="mg-mascot mg-bob">' + mascot() + '</div>' +
+      '<h1>' + (prog.name ? esc(prog.name) + ', ' : '') + 'ai terminat!</h1>' +
+      '<div class="mg-bigstars">' + big + '</div>' +
+      '<p class="mg-sub">' + s + ' din ' + ROUND + ' corecte din prima. ' + msg + '</p>' + time + '</div>' +
+      (S.gain ? '<div class="mg-gain">💰 +' + S.gain + ' monede</div>' : '') +
+      (S.gain && prog.pet.kind ? '<div class="mg-petcard mg-petmini">' + petHTML(false) + '<div class="mg-petinfo"><b>' + esc(petName()) + '</b> <span class="mg-stage">' +
+        STAGES[petStage()].n + '</span>' + xpBar() + '<div class="mg-coins">💰 ' + prog.coins + '</div></div></div>' : '') +
+      (S.breakMsg ? '<div class="mg-break">🥤 ' + esc(S.breakMsg) + '</div>' : '') +
+      rk + stick +
+      '<div class="mg-row">' +
+        '<button class="mg-big mg-go" data-act="start">Încă o dată 🔁</button>' +
+        '<button class="mg-big mg-ghost" data-act="home">🏠 Meniu</button>' +
+      '</div>';
+  }
+
+  function albumHTML() {
+    var cells = '';
+    STICKERS.forEach(function (st) {
+      var has = prog.stickers.indexOf(st) >= 0;
+      cells += '<div class="mg-cell' + (has ? '' : ' mg-lock') + '">' + (has ? st : '❔') + '</div>';
+    });
+    return '' +
+      '<div class="mg-top"><button class="mg-mini" data-act="home">⬅ Înapoi</button></div>' +
+      '<div class="mg-hero"><h1>Albumul meu 📒</h1>' +
+      '<p class="mg-sub">Ai ' + prog.stickers.length + ' din ' + STICKERS.length + ' abțibilduri. Fă cel puțin 7 exerciții din prima într-o rundă ca să câștigi unul nou!</p></div>' +
+      '<div class="mg-album">' + cells + '</div>';
+  }
+
+  function rankHTML() {
+    var rows = '', list = board(S.mode, S.level), medals = ['🥇', '🥈', '🥉'];
+    list.forEach(function (r, i) {
+      var st = r.score >= 9 ? '⭐⭐⭐' : '⭐⭐';
+      rows += '<tr' + (S.rec && r.rid === S.rec.rid ? ' class="mg-me"' : '') + '><td class="mg-rk">' + (medals[i] || (i + 1)) + '</td><td>' + esc(r.name || 'Fără nume') +
+              '</td><td><b>' + mmss(r.durationSec) + '</b></td><td>' + st + '</td><td>' + esc(String(r.ts).slice(5, 10).split('-').reverse().join('.')) + '</td></tr>';
+    });
+    return '' +
+      '<div class="mg-top"><button class="mg-mini" data-act="home">⬅ Înapoi</button></div>' +
+      '<div class="mg-hero"><h1>🏆 Clasament</h1><p class="mg-sub">Cele mai rapide runde cu cel puțin 7 corecte din prima.</p></div>' +
+      subjTabs() +
+      '<div class="mg-row mg-row3 mg-small-picks">' + modeButtons('mode') + '</div>' +
+      '<div class="mg-row mg-small-picks">' + levelButtons() + '</div>' +
+      '<div class="mg-parent">' + (rows
+        ? '<table class="mg-board"><tr><th></th><th>Cine</th><th>Timp</th><th>Stele</th><th>Data</th></tr>' + rows + '</table>'
+        : '<p>Încă nu e nimeni aici. Joacă o rundă de <b>' + esc(MODES[S.mode].label) + '</b>, nivelul <b>' + esc(lvInfo(S.subj, S.level).label) + '</b>, cu ⏱ Cronometru sau ⏳ Contra timp și intri în clasament!</p>') +
+      '<p class="mg-small">Clasamentul ține de tableta asta. Dacă mai joacă cineva pe ea, să-și scrie numele pe prima pagină.</p></div>' +
+      '<button class="mg-big mg-go" data-act="start">Joacă acum ▶</button>';
+  }
+
+  /* ---------- parent page: what the logs say, computed on this device ---------- */
+  function stats(subj) {
+    var cat = {}, hints = 0, items = 0, autoH = 0, manualH = 0, ms = 0, msN = 0, rounds = 0;
+    prog.history.filter(real).forEach(function (r) {
+      if (subjOf(r.mode) !== subj) { return; }
+      rounds++;
+      (r.items || []).forEach(function (it) {
+        if (it.retry) { return; }
+        items++;
+        var c = cat[it.c] = cat[it.c] || { n: 0, ok: 0, hint: 0 };
+        c.n++; if (it.first) { c.ok++; } if (it.hint) { c.hint++; }
+        if (it.hint) { hints++; }
+        if (it.hint === 'auto') { autoH++; } else if (it.hint === 'manual') { manualH++; }
+        if (it.ms) { ms += it.ms; msN++; }
+      });
+    });
+    return { rounds: rounds, cat: cat, hints: hints, items: items, autoH: autoH, manualH: manualH, avgSec: msN ? ms / msN / 1000 : 0 };
+  }
+  function pctCls(p) { return p >= 85 ? 'mg-good' : p >= 60 ? 'mg-mid' : 'mg-bad'; }
+  function subjStatsHTML(subj) {
+    var st = stats(subj), rows = '';
+    if (!st.items) { return '<p>Încă nu s-a jucat nicio rundă de ' + SUBJ[subj].label.toLowerCase() + ' pe acest dispozitiv.</p>'; }
+    Object.keys(st.cat).map(function (k) { var c = st.cat[k]; return { k: k, n: c.n, p: Math.round(c.ok / c.n * 100), h: c.hint }; })
+      .sort(function (a, b) { return a.p - b.p; })
+      .forEach(function (c) {
+        rows += '<tr><td>' + esc(CATS[c.k] || c.k) + '</td><td>' + c.n + '</td><td class="' + pctCls(c.p) + '">' + c.p + '%</td><td>' + c.h + '</td></tr>';
+      });
+    return '<p><b>' + st.rounds + '</b> runde, ' + st.items + ' exerciții. Timp mediu pe exercițiu: <b>' + st.avgSec.toFixed(1) + ' s</b>. ' +
+           'A cerut ajutor singură la ' + st.manualH + ' exerciții și l-a primit automat (după 2 greșeli) la ' + st.autoH + '.</p>' +
+           '<table><tr><th>Ce exersează</th><th>Exerciții</th><th>Corect din prima</th><th>Cu ajutor</th></tr>' + rows + '</table>';
+  }
+  function voiceHTML() {
+    var n = PACKS.filter(function (pk) { return AU.loaded[pk.id]; }).length;
+    var h = '<p><label class="mg-toggle mg-left"><input type="checkbox" data-act="voiceon"' + (prog.voiceOn ? ' checked' : '') + '> Jocul citește cu voce tare</label></p>' +
+      '<p>Vocea principală e înregistrată dinainte (vocea neurală „Alina”, în română). Se descarcă o singură dată, în fundal: ' +
+      '<b>' + n + ' din ' + PACKS.length + '</b> pachete sunt gata pe acest dispozitiv. <button class="mg-mini" data-act="vtest">🔊 Încearcă</button></p>';
+    if (!W.speechSynthesis) { return h; }
+    loadVoices();
+    var vs = voicesSorted(), cur = bestVoice(), list = '';
+    vs.forEach(function (v) {
+      list += '<label class="mg-vrow"><input type="radio" name="mg-voice" data-act="voice" value="' + esc(v.voiceURI) + '"' + (cur && cur.voiceURI === v.voiceURI ? ' checked' : '') + '> ' +
+           esc(v.name) + (voiceScore(v) >= 4 ? ' ✨' : '') + '</label>';
+    });
+    return h + '<p class="mg-small">Doar dacă un pachet nu s-a descărcat încă, jocul folosește vocea tabletei în română' +
+      (vs.length ? ':' : ', dar tableta nu are niciuna instalată.') + '</p>' + list +
+      (vs.length ? '<p><label>Viteza vocii tabletei: <input type="range" min="0.7" max="1.1" step="0.05" data-act="rate" value="' + prog.rate + '"></label></p>' : '');
+  }
+  function prizesParentHTML() {
+    var list = prog.prizes.map(function (z, i) {
+      var v = Math.max(0, Math.min(z.target, prog.xp - z.start));
+      return '<tr><td>' + esc(z.t) + '</td><td>' + v + ' / ' + z.target + ' 💰</td><td>' +
+        (z.given ? 'Dat ✔' : (v >= z.target ? '<button class="mg-mini mg-buy" data-act="prizegiven" data-v="' + i + '">L-am dat ✔</button>' : 'în lucru')) +
+        ' <button class="mg-link" data-act="prizedel" data-v="' + i + '">șterge</button></td></tr>';
+    }).join('');
+    return '<h2>🎁 Premii reale</h2><p>Stabiliți împreună un premiu (o înghețată, o ieșire în parc, o carte nouă). Se numără monedele câștigate de acum înainte, ' +
+      'chiar dacă le cheltuie în magazin. O rundă bună aduce cam 25 de monede, deci 300 înseamnă cam o săptămână de joacă zilnică.</p>' +
+      (list ? '<table><tr><th>Premiu</th><th>Progres</th><th></th></tr>' + list + '</table>' : '') +
+      '<div class="mg-prizeadd"><input class="mg-input" id="mg-prize-t" maxlength="40" placeholder="ex. o înghețată">' +
+      '<input class="mg-input" id="mg-prize-n" type="number" min="20" step="10" value="300">' +
+      '<button class="mg-mini mg-buy" data-act="prizeadd">Adaugă premiul</button></div>';
+  }
+  function voiceHowTo() {
+    return '<p class="mg-small"><b>Pentru o voce mai plăcută:</b> pe iPad: Configurări → Accesibilitate → Conținut vorbit → Voci → Română → descarcă „Ioana (Îmbunătățită)” sau „Premium”. ' +
+           'Pe Android: Setări → Sistem → Limbi → Transformare text în vorbire → motorul Google → instalează Română (voce de calitate înaltă). Apoi redeschide jocul.</p>';
+  }
+  function parentHTML() {
+    var K = knownSet(), avail = WORDS.filter(function (x) { return wordOk(x, K); }).length;
+    var letters = LETTERS.map(function (l) {
+      return '<label class="mg-let"><input type="checkbox" data-act="letter" value="' + l + '"' + (prog.letters.indexOf(l) >= 0 ? ' checked' : '') + '> ' + (l === 'î' ? 'î/â' : l) + '</label>';
+    }).join('');
+    var last = '';
+    prog.history.slice(-10).reverse().forEach(function (r) {
+      last += '<tr><td>' + esc(String(r.ts).replace('T', ' ').slice(5, 16)) + '</td><td>' + esc((MODES[r.mode] || {}).label || r.mode) + ' · ' +
+              esc(lvInfo(subjOf(r.mode), r.level).label) + (r.test ? ' (părinte)' : '') + '</td><td>' + r.score + '/' + ROUND + (r.timedOut ? ' ⏳' : '') +
+              '</td><td>' + mmss(r.durationSec) + '</td><td>' + r.hints + '</td></tr>';
+    });
+    return '' +
+      '<div class="mg-top"><button class="mg-mini" data-act="home">⬅ Înapoi la joc</button></div>' +
+      '<div class="mg-parent">' +
+      '<h1>👪 Pentru părinți</h1>' +
+      '<label class="mg-toggle mg-left"><input type="checkbox" data-act="pmode"' + (prog.parentMode ? ' checked' : '') + '> Joc eu (părintele): rundele mele nu intră în statistici, clasament și analiză</label>' +
+      '<h2>🔢 Matematică: unde se blochează</h2>' + subjStatsHTML('mate') +
+      '<h2>🔤 Română: unde se blochează</h2>' + subjStatsHTML('ro') +
+      '<h2>🔤 Literele învățate la școală</h2>' +
+      '<p>Bifează literele pe care le-a învățat deja. Jocul de română folosește doar cuvinte scrise cu ele (acum: <b id="mg-avail">' + avail + '</b> cuvinte). ' +
+      'Ordinea e cea din majoritatea abecedarelor. Bifează pe măsură ce le învață.</p>' +
+      '<div class="mg-lets">' + letters + '</div>' +
+      '<label class="mg-toggle mg-left"><input type="checkbox" data-act="groups"' + (prog.groups ? ' checked' : '') + '> A învățat grupurile de litere ce, ci, ge, gi, che, chi, ghe, ghi</label>' +
+      prizesParentHTML() +
+      '<h2>🔊 Vocea care citește</h2>' + voiceHTML() +
+      '<h2>Ultimele runde</h2>' + (last ? '<table><tr><th>Când</th><th>Ce</th><th>Scor</th><th>Timp</th><th>Ajutor</th></tr>' + last + '</table>' : '<p>Încă nicio rundă.</p>') +
+      '<p class="mg-small">Rundele se trimit și în PROCESIO (fără nume), ca să le putem analiza. Trimise: ' + prog.sent + ', în așteptare: ' + prog.outbox.length + '.</p>' +
+      '<h2>📲 Pune jocul pe ecranul tabletei</h2>' +
+      '<p><b>iPad / iPhone (Safari):</b> butonul Partajare ⬆️, apoi „Adaugă pe ecranul principal”.<br>' +
+      '<b>Android (Chrome):</b> meniul ⋮, apoi „Adaugă pe ecranul de pornire”.</p>' +
+      '<p class="mg-small">Progresul, clasamentul și abțibildurile stau în browserul tabletei: dacă ștergi datele browserului, se pierd.</p>' +
+      '</div>';
+  }
+
+  /* ---------- root + rendering ---------- */
+  var root = D.createElement('div');
+  root.className = 'mg-app';
+  root.setAttribute('translate', 'no');
+  root.setAttribute('lang', 'ro');
+
+  function render() {
+    var h = S.screen === 'game' ? gameHTML() : S.screen === 'end' ? endHTML() : S.screen === 'album' ? albumHTML() :
+            S.screen === 'parent' ? parentHTML() : S.screen === 'rank' ? rankHTML() : S.screen === 'goals' ? goalsHTML() :
+            S.screen === 'pet' ? petScreenHTML() : homeHTML();
+    root.innerHTML = '<div class="mg-screen mg-in">' + h + '</div>';
+    if (POP.q.length && (S.screen === 'end' || S.screen === 'home')) { setTimeout(nextPop, 500); }
+    var sc = root.closest ? root.closest('.form-builder-view--content') : null;
+    try { if (sc) { sc.scrollTop = 0; } else { W.scrollTo(0, 0); } } catch (e) { /* ignore */ }
+  }
+
+  function startRound() {
+    prog.last = { mode: S.mode, level: S.level }; saveProg();
+    var made = makeRound(S.mode, S.level);
+    S.queue = made.list;
+    S.idx = 0; S.score = 0; S.streak = 0; S.tries = 0; S.locked = false; S.newSticker = null; S.record = false;
+    S.timedOut = false; S.rankPlace = 0; S.limitMsg = ''; S.saidKinds = {}; S.maxStreak = 0; S.gain = 0; S.breakMsg = '';
+    S.limit = prog.timeMode === 'down' ? limitFor(S.mode, S.level) : 0;
+    S.t0 = Date.now();
+    S.rec = { v: 3, subj: S.subj, rid: uid(), device: prog.device, ts: localIso(new Date()), mode: S.mode, level: S.level,
+              timeMode: prog.timeMode, limitSec: S.limit || null, weak: made.weak, review: made.review || 0, test: prog.parentMode || undefined, items: [] };
+    S.screen = 'game';
+    beginQuestion();
+    render();
+    autoSay();
+  }
+  function beginQuestion() {
+    var p = S.queue[S.idx];
+    S.qStart = Date.now(); S.built = 0; S.used = {}; S.nudged = false;
+    S.cur = { k: p.kind, c: p.cat, q: p.q, ans: p.ans, first: true, wrong: [], hint: false, retry: !!p.retry };
+    if (p.w) { S.cur.w = p.w; }
+    if (p.L) { S.cur.L = p.L; }
+    if (p.review) { S.cur.rv = 1; }
+  }
+  /* audio-first: the first time a kind appears in a round the instruction is read, then the word itself */
+  function autoSay() {
+    var p = S.queue[S.idx];
+    if (!p || p.subj !== 'ro') { return; }
+    var segs = [];
+    if (!S.saidKinds[p.kind]) { S.saidKinds[p.kind] = 1; segs.push(RO_BUBBLES[p.kind]); }
+    if (AUTO_SAY[p.kind]) { segs.push(p.x.w); }
+    if (segs.length) { speak(segs); }
+  }
+
+  function finishRound() {
+    if (S.screen !== 'game') { return; }
+    var key = S.mode + S.level, r = S.rec;
+    var stars = S.score >= 9 ? 3 : S.score >= 7 ? 2 : 1;
+    S.lastTime = Math.round((Date.now() - S.t0) / 1000);
+    if (!r.test) {
+      prog.best[key] = Math.max(prog.best[key] || 0, stars);
+      if (prog.timeMode !== 'off' && !S.timedOut && S.score >= 7 && (!prog.bestTime[key] || S.lastTime < prog.bestTime[key])) {
+        S.record = !!prog.bestTime[key]; prog.bestTime[key] = S.lastTime;
+      }
+      if (prog.timeMode === 'down') {
+        var lim = S.limit;
+        if (S.timedOut) { prog.limits[key] = Math.min(900, round5(lim * 1.15)); }
+        else if (S.score >= 7) { prog.limits[key] = Math.max(30, round5(Math.min(lim * 0.9, S.lastTime * 1.2))); S.limitMsg = 'Data viitoare ai ' + mmss(prog.limits[key]) + '. Poți și mai repede? 💪'; }
+        else { prog.limits[key] = lim; }
+      }
+    }
+    if (S.score >= 7) {
+      var left = STICKERS.filter(function (s) { return prog.stickers.indexOf(s) < 0; });
+      if (left.length) { S.newSticker = pick(left); prog.stickers.push(S.newSticker); }
+    }
+    r.score = S.score; r.total = ROUND; r.durationSec = S.lastTime; r.timedOut = S.timedOut;
+    r.answered = r.items.filter(function (it) { return !it.retry; }).length;
+    r.hints = r.items.filter(function (it) { return it.hint; }).length;
+    r.mistakes = r.items.filter(function (it) { return it.wrong.length; }).length;
+    r.name = prog.name || ''; r.maxStreak = S.maxStreak;
+    prog.history.push(r);
+    if (prog.history.length > 400) { prog.history = prog.history.slice(-400); }
+    if (!r.test && prog.timeMode !== 'off' && !S.timedOut && S.score >= 7) {
+      var b = board(S.mode, S.level);
+      for (var i = 0; i < b.length; i++) { if (b[i].rid === r.rid) { S.rankPlace = i + 1; } }
+    }
+    var sent = {}; for (var k in r) { if (Object.prototype.hasOwnProperty.call(r, k) && k !== 'name') { sent[k] = r[k]; } }
+    prog.outbox.push({ rid: r.rid, jurnal: JSON.stringify(sent) });
+    var pops = [];
+    S.gain = r.test ? 0 : grantRound(r, pops);
+    saveProg();
+    flush();
+    S.screen = 'end';
+    render();
+    sndWin();
+    confetti(S.score >= 7 ? 90 : 40);
+    speak([S.timedOut ? SAYS.timeup : SAYS.done]);
+    if (pops.length) { setTimeout(function () { showPops(pops); }, 1600); }
+  }
+  function timeUp() {
+    if (S.screen !== 'game' || S.timedOut) { return; }
+    S.timedOut = true;
+    finishRound();
+  }
+
+  function showHint(how) {
+    var p = S.queue[S.idx];
+    var el = root.querySelector('#mg-hint');
+    if (!el || !p) { return; }
+    if (S.cur && !S.cur.hint) { S.cur.hint = how; }
+    el.innerHTML = hintHTML(p);
+    el.hidden = false;
+    var hb = root.querySelector('#mg-hintbtn'); if (hb) { hb.classList.remove('mg-nudge'); }
+  }
+
+  function success(btn) {
+    var p = S.queue[S.idx];
+    var msg = root.querySelector('#mg-msg');
+    S.locked = true;
+    var first = S.tries === 0 && !p.retry;
+    if (first) { S.score++; S.streak++; S.maxStreak = Math.max(S.maxStreak, S.streak); } else { S.streak = 0; }
+    if (p.review && !p.retry && S.tries === 0) { reviewHit(p); }
+    S.cur.first = S.tries === 0;
+    S.cur.ms = Date.now() - S.qStart;
+    S.rec.items.push(S.cur);
+    prog.solved++; saveProg();
+    if (btn) { btn.classList.add('mg-right'); }
+    var res = root.querySelector('#mg-res');
+    if (res) {
+      if (p.kind === 'split') { res.textContent = p.ans; }
+      else if (p.kind !== 'read' && p.kind !== 'readsent' && p.kind !== 'nwords') { res.textContent = p.ans; }
+      res.classList.add('mg-pop', 'mg-ok');
+    }
+    var pr = pick(PRAISE);
+    if (msg) { msg.textContent = (prog.name && Math.random() < 0.4 ? prog.name + ', ' : '') + pr; msg.classList.add('mg-happy'); }
+    sndRight();
+    confetti(first ? 30 : 14);
+    var segs = [pr];
+    if (p.subj === 'ro' && (p.kind === 'build' || p.kind === 'read' || p.kind === 'first' || p.kind === 'last' || p.kind === 'lit' || p.kind === 'litdia' || p.kind === 'sylmiss')) { segs.push(p.x.w); }
+    setTimeout(function () { speak(segs); }, 250);
+    setTimeout(next, 1400);
+  }
+  function fail(btn, v, disable) {
+    var p = S.queue[S.idx];
+    var msg = root.querySelector('#mg-msg');
+    S.tries++;
+    S.streak = 0;
+    S.cur.wrong.push(v);
+    if (btn) {
+      btn.classList.remove('mg-wrong'); void btn.offsetWidth; btn.classList.add('mg-wrong');
+      if (disable) { btn.disabled = true; } else { setTimeout(function () { btn.classList.remove('mg-wrong'); }, 450); }
+    }
+    var near = typeof p.ans === 'number' && Math.abs(Number(v) - p.ans) === 1;
+    var txt = near ? SAYS.near : pick(ENCOURAGE);
+    if (S.tries >= 3) { txt = SAYS.reveal; reveal(p); }
+    if (msg) { msg.textContent = txt; msg.classList.remove('mg-happy'); }
+    sndWrong();
+    speak([txt]);
+    if (S.tries === 1 && !p.retry) { reviewMiss(p); }
+    if (S.tries === 1 && !p.missed && !p.retry) {
+      p.missed = true;
+      var copy = {}; for (var k in p) { if (Object.prototype.hasOwnProperty.call(p, k)) { copy[k] = p[k]; } }
+      copy.retry = true;
+      if (copy.choices && !copy.fixed) { copy.choices = shuffle(p.choices.slice()); }
+      if (copy.tiles) { copy.tiles = shuffle(p.tiles.slice()); }
+      S.queue.push(copy);
+    }
+    if (S.tries >= 2) { showHint('auto'); }
+  }
+  function reveal(p) {
+    if (S.cur) { S.cur.revealed = true; }
+    var el = null;
+    if (p.kind === 'build' || p.kind === 'buildsent') {
+      var want = p.pieces[S.built];
+      [].slice.call(root.querySelectorAll('.mg-tile')).forEach(function (b) { if (!el && !b.disabled && b.textContent === want) { el = b; } });
+    } else {
+      [].slice.call(root.querySelectorAll('.mg-ans')).forEach(function (b) { if (b.getAttribute('data-v') === String(p.ans)) { el = b; } });
+    }
+    if (el) { el.classList.add('mg-reveal'); }
+  }
+  function answer(btn) {
+    if (S.locked) { return; }
+    var p = S.queue[S.idx];
+    var v = btn.getAttribute('data-v');
+    if (v === String(p.ans)) { success(btn); } else { fail(btn, v, true); }
+  }
+  function tile(btn) {
+    if (S.locked) { return; }
+    var p = S.queue[S.idx], i = parseInt(btn.getAttribute('data-i'), 10), t = p.tiles[i];
+    if (t === p.pieces[S.built]) {
+      S.used[i] = 1; S.built++;
+      btn.disabled = true; btn.classList.add('mg-used');
+      var sl = root.querySelector('#mg-slots'); if (sl) { sl.innerHTML = slotsHTML(p); }
+      sndTap();
+      if (S.built === p.pieces.length) { success(null); } else { speak([t]); }
+    } else { fail(btn, t, false); }
+  }
+
+  function next() {
+    if (S.screen !== 'game') { return; }
+    S.idx++; S.tries = 0; S.locked = false;
+    if (S.idx >= S.queue.length) { finishRound(); } else { beginQuestion(); render(); autoSay(); }
+  }
+
+  /* ---------- sending rounds to PROCESIO (anonymous FormProcess: publish, then launch) ---------- */
+  var flushing = false;
+  function instanceId(resp) {
+    if (typeof resp === 'string' && resp.split('-').length === 5) { return resp; }
+    if (resp && typeof resp === 'object') {
+      var keys = ['id', 'instanceId', 'instanceID', 'flowInstanceId'];
+      for (var i = 0; i < keys.length; i++) { if (typeof resp[keys[i]] === 'string' && resp[keys[i]]) { return resp[keys[i]]; } }
+      if (resp.flows && resp.flows[0] && resp.flows[0].id) { return resp.flows[0].id; }
+      var inner = ['result', 'value', 'data', 'instance'];
+      for (var j = 0; j < inner.length; j++) { var got = resp[inner[j]] ? instanceId(resp[inner[j]]) : null; if (got) { return got; } }
+    }
+    return null;
+  }
+  function post(path, body) {
+    return fetch(API + path, {
+      method: 'POST', credentials: 'omit',
+      headers: { 'Content-Type': 'application/json', 'formTemplateWorkspaceId': WS_ID },
+      body: JSON.stringify(body)
+    }).then(function (res) {
+      return res.text().then(function (t) {
+        if (!res.ok) { throw new Error('HTTP ' + res.status); }
+        try { return JSON.parse(t); } catch (e) { return t; }
+      });
+    });
+  }
+  function sendOne(item) {
+    var j = item.jurnal, o = null;
+    try { o = typeof j === 'string' ? JSON.parse(j) : j; } catch (e) { o = null; }
+    if (o && typeof o === 'object') { o.src = 'ipad'; j = JSON.stringify(o); } else if (typeof j !== 'string') { j = JSON.stringify(j); }
+    var body = 'rid=' + encodeURIComponent(item.rid) + '&jurnal=' + encodeURIComponent(JSON.stringify(j));
+    return fetch('https://webapi.procesio.app/api/Webhooks/launch/0285bc53-bd73-436a-9172-6f2363a298c1', { method: 'POST', mode: 'no-cors', credentials: 'omit',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: body });
+  }
+  function flush() {
+    if (flushing || !prog.outbox.length || !W.fetch) { return; }
+    flushing = true;
+    var item = prog.outbox[0];
+    sendOne(item).then(function () {
+      prog.outbox = prog.outbox.filter(function (o) { return o.rid !== item.rid; });
+      prog.sent++; saveProg();
+      flushing = false;
+      if (prog.outbox.length) { setTimeout(flush, 500); }
+    }, function () { flushing = false; /* offline or refused: stays in the outbox for the next load */ });
+  }
+  W.__mathGameFlush = flush;
+
+  /* ---------- events ---------- */
+  function fullscreen() {
+    try {
+      if (D.fullscreenElement) { D.exitFullscreen(); } else { D.documentElement.requestFullscreen(); }
+    } catch (e) { /* not supported */ }
+  }
+  var INPUT_ACTS = { name: 1, letter: 1, groups: 1, voice: 1, rate: 1, pmode: 1, voiceon: 1, petname: 1 };
+  root.addEventListener('click', function (ev) {
+    var t = ev.target.closest ? ev.target.closest('[data-act]') : null;
+    if (!t || !root.contains(t)) { return; }
+    var act = t.getAttribute('data-act'), v = t.getAttribute('data-v');
+    if (INPUT_ACTS[act] && t.tagName === 'INPUT') { return; }
+    vctx();
+    if (root.querySelector('.mg-ov') && act !== 'popok' && act !== 'chest') { return; }
+    if (act !== 'answer' && act !== 'tile') { sndTap(); }
+    if (act === 'subj') { lastMode[S.subj] = S.mode; S.subj = v; S.mode = lastMode[v]; render(); }
+    else if (act === 'mode') { S.mode = v; render(); }
+    else if (act === 'level') { S.level = parseInt(v, 10); render(); }
+    else if (act === 'tmode') { prog.timeMode = v; saveProg(); render(); }
+    else if (act === 'start') { startRound(); }
+    else if (act === 'home') { if (W.speechSynthesis) { try { W.speechSynthesis.cancel(); } catch (e) { /* ignore */ } } S.screen = 'home'; render(); }
+    else if (act === 'album') { S.screen = 'album'; render(); }
+    else if (act === 'rank') { S.screen = 'rank'; render(); }
+    else if (act === 'parent') { S.screen = 'parent'; render(); }
+    else if (act === 'pmodeoff') { prog.parentMode = false; saveProg(); render(); }
+    else if (act === 'sound') { prog.sound = !prog.sound; saveProg(); render(); }
+    else if (act === 'full') { fullscreen(); }
+    else if (act === 'answer') { answer(t); }
+    else if (act === 'tile') { tile(t); }
+    else if (act === 'hint') { showHint('manual'); }
+    else if (act === 'vtest') { say(SAYS.vtest); }
+    else if (act === 'voice') { prog.voiceOn = !prog.voiceOn; saveProg(); render(); if (prog.voiceOn) { say(SAYS.vtest); } else { stopVoice(); } }
+    else if (act === 'goals') { S.screen = 'goals'; render(); }
+    else if (act === 'pet') { S.screen = 'pet'; render(); }
+    else if (act === 'pickpet') { prog.pet = { kind: v, name: '' }; saveProg(); render(); say(SAYS.newpet); }
+    else if (act === 'buy') {
+      var it = shopItem(v);
+      if (it && prog.owned.indexOf(v) < 0) {
+        if (prog.coins >= it.p) {
+          prog.coins -= it.p; prog.owned.push(v); prog.equip[it.slot] = v;
+          var bp = []; checkBadges(bp); saveProg(); render(); confetti(40); sndRight(); say(SAYS.bought);
+          if (bp.length) { showPops(bp); }
+        } else { say(SAYS.coins); }
+      }
+    }
+    else if (act === 'equip') { var eq = shopItem(v); if (eq) { prog.equip[eq.slot] = prog.equip[eq.slot] === v ? '' : v; saveProg(); render(); } }
+    else if (act === 'openchest') { showPops([{ chest: true }]); }
+    else if (act === 'chest') { chestTap(t); }
+    else if (act === 'popok') { closePop(); }
+    else if (act === 'prizeadd') {
+      var ti = root.querySelector('#mg-prize-t'), ni = root.querySelector('#mg-prize-n');
+      var txt = ti ? ti.value.trim().slice(0, 40) : '', num = ni ? parseInt(ni.value, 10) : 0;
+      if (txt && num >= 10) { prog.prizes.push({ t: txt, target: num, start: prog.xp, given: false }); saveProg(); render(); }
+    }
+    else if (act === 'prizegiven') { var z = prog.prizes[parseInt(v, 10)]; if (z) { z.given = true; saveProg(); render(); } }
+    else if (act === 'prizedel') { prog.prizes.splice(parseInt(v, 10), 1); saveProg(); render(); }
+    else if (act === 'speak') { var p = S.queue[S.idx]; if (p) { speak(speech(p)); } }
+  });
+  root.addEventListener('change', function (ev) {
+    var el = ev.target, act = el && el.getAttribute ? el.getAttribute('data-act') : null;
+    if (act === 'letter') {
+      var l = el.value, i = prog.letters.indexOf(l);
+      if (el.checked && i < 0) { prog.letters.push(l); } else if (!el.checked && i >= 0) { prog.letters.splice(i, 1); }
+      saveProg(); updAvail();
+    } else if (act === 'groups') { prog.groups = !!el.checked; saveProg(); updAvail(); }
+    else if (act === 'voice') { prog.voice = el.value; saveProg(); deviceSay('Bună! Așa sună vocea asta.'); }
+    else if (act === 'rate') { prog.rate = parseFloat(el.value) || 0.9; saveProg(); deviceSay('Așa citesc acum.'); }
+    else if (act === 'voiceon') { prog.voiceOn = !!el.checked; saveProg(); }
+    else if (act === 'pmode') { prog.parentMode = !!el.checked; saveProg(); }
+  });
+  function updAvail() {
+    var el = root.querySelector('#mg-avail'), K = knownSet();
+    if (el) { el.textContent = WORDS.filter(function (x) { return wordOk(x, K); }).length; }
+  }
+  root.addEventListener('input', function (ev) {
+    if (ev.target && ev.target.getAttribute('data-act') === 'petname') { prog.pet.name = ev.target.value.trim().slice(0, 16); saveProg(); return; }
+    if (ev.target && ev.target.getAttribute('data-act') === 'name') {
+      prog.name = ev.target.value.trim().slice(0, 20);
+      saveProg();
+      var sub = root.querySelector('.mg-hero .mg-sub');
+      if (sub) { sub.innerHTML = hello(); }
+    }
+  });
+  root.addEventListener('keydown', function (ev) {
+    if (S.screen !== 'game') { return; }
+    var n = parseInt(ev.key, 10);
+    if (n >= 1 && n <= 5) {
+      var b = root.querySelectorAll('.mg-ans, .mg-tile')[n - 1];
+      if (b && !b.disabled) { ev.preventDefault(); if (b.classList.contains('mg-tile')) { tile(b); } else { answer(b); } }
+    }
+  });
+  setInterval(function () {
+    if (S.screen !== 'game') { return; }
+    if (prog.timeMode !== 'off') {
+      var el = root.querySelector('#mg-time');
+      if (el) {
+        el.textContent = timeText();
+        if (prog.timeMode === 'down') { el.className = (S.limit - (Date.now() - S.t0) / 1000) <= 10 ? 'mg-low' : ''; }
+      }
+      if (prog.timeMode === 'down' && (Date.now() - S.t0) / 1000 >= S.limit) { timeUp(); return; }
+    }
+    /* she rarely presses Ajutor: after 25 s on one exercise, make the button wiggle and offer it */
+    if (!S.locked && !S.nudged && S.cur && !S.cur.hint && Date.now() - S.qStart > 25000) {
+      S.nudged = true; S.cur.nudged = true;
+      var hb = root.querySelector('#mg-hintbtn'), msg = root.querySelector('#mg-msg');
+      if (hb) { hb.classList.add('mg-nudge'); }
+      if (msg) { msg.textContent = 'Te-ai blocat? Apasă 💡 Ajutor!'; msg.classList.remove('mg-happy'); }
+      say(SAYS.nudge);
+    }
+  }, 500);
+
+  /* ---------- confetti ---------- */
+  function confetti(n) {
+    var box = D.createElement('div');
+    box.className = 'mg-confetti';
+    var colors = ['#ff6b9a', '#ffd23f', '#3ec1ff', '#7ee081', '#b388ff', '#ff9f43'];
+    var h = '';
+    for (var i = 0; i < n; i++) {
+      h += '<i style="left:' + rnd(0, 100) + '%;background:' + pick(colors) + ';animation-delay:' + (Math.random() * 0.3).toFixed(2) +
+           's;animation-duration:' + (1 + Math.random() * 0.9).toFixed(2) + 's;transform:rotate(' + rnd(0, 360) + 'deg)"></i>';
+    }
+    box.innerHTML = h;
+    root.appendChild(box);
+    setTimeout(function () { if (box.parentNode) { box.parentNode.removeChild(box); } }, 2300);
+  }
+
+  /* ---------- styles: injected once into <head>, outside the form CSS scoper ---------- */
+  function injectStyle() {
+    if (D.getElementById('mg-style')) { return; }
+    try {
+      var lk = D.createElement('link');
+      lk.rel = 'stylesheet';
+      lk.href = 'https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&display=swap';
+      D.head.appendChild(lk);
+    } catch (e) { /* fallback fonts below */ }
+    var st = D.createElement('style');
+    st.id = 'mg-style';
+    st.textContent = [
+      '.mg-top>*{margin:4px;}',
+      '.mg-topr>*{margin:4px;}',
+      '.mg-name>*{margin:5px;}',
+      '.mg-subj>*{margin:5px;}',
+      '.mg-row>*{margin:6px;}',
+      '.mg-pills>*{margin:4px;}',
+      '.mg-toggle>*{margin:4px;}',
+      '.mg-q>*{margin:9px;}',
+      '.mg-emo>*{margin:2px;}',
+      '.mg-slots>*{margin:4px;}',
+      '.mg-tiles>*{margin:7px;}',
+      '.mg-tools>*{margin:5px;}',
+      '.mg-pic>*{margin:5px;}',
+      '.mg-dots>*{margin:2.5px;}',
+      '.mg-blocks>*{margin:2px;}',
+      '.mg-lets>*{margin:3px;}',
+      '.mg-let>*{margin:2px;}',
+      '.mg-vrow>*{margin:4px;}',
+      '.mg-petcard>*{margin:7px;}',
+      '.mg-petrow>*{margin:4px;}',
+      '.mg-quest>*{margin:5px;}',
+      '.mg-item>*{margin:2px;}',
+      /* widen the PROCESIO page around the game: the host pads the content 20% per side */
+      'html.mg-on .form-builder-view--content{padding-left:12px!important;padding-right:12px!important;}',
+      'html.mg-on .form-builder--form{max-width:900px!important;width:100%!important;margin-left:auto!important;margin-right:auto!important;background:transparent!important;box-shadow:none!important;border:0!important;}',
+      'html.mg-on .form-builder--form-body{padding-left:0!important;padding-right:0!important;}',
+      'html.mg-on .form-builder--paragraph p{width:100%!important;max-width:none!important;margin:0!important;}',
+      '.mg-app{--ink:#3b2a5a;font-family:"Baloo 2","Comic Sans MS","Trebuchet MS",system-ui,sans-serif;color:var(--ink);',
+      ' max-width:900px;width:100%;margin:0 auto;padding:18px 16px 28px;box-sizing:border-box;position:relative;',
+      ' background:linear-gradient(160deg,#fff4fb 0%,#eef6ff 55%,#f3fff1 100%);border-radius:28px;',
+      ' box-shadow:0 10px 30px rgba(80,40,140,.12);-webkit-tap-highlight-color:transparent;user-select:none;overflow:hidden;}',
+      '.mg-app:fullscreen{max-width:none;border-radius:0;overflow:auto;}',
+      '.mg-app *{box-sizing:border-box;}',
+      '.mg-app h1{font-size:42px;font-size:clamp(28px,6vw,42px);margin:4px 0 2px;line-height:1.1;font-weight:800;color:#6a3fd1;}',
+      '.mg-app h2{font-size:22px;margin:18px 0 8px;font-weight:700;}',
+      '.mg-screen.mg-in{animation:mgIn .35s ease-out;}',
+      '@keyframes mgIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}',
+      '.mg-top{display:flex;align-items:center;justify-content:space-between;grid-gap:8px;gap:8px;flex-wrap:wrap;}',
+      '.mg-topr{display:flex;grid-gap:8px;gap:8px;flex-wrap:wrap;}',
+      '.mg-mini{font:inherit;font-size:17px;font-weight:700;border:0;border-radius:999px;padding:6px 14px;background:#fff;color:var(--ink);',
+      ' box-shadow:0 3px 0 rgba(59,42,90,.15);cursor:pointer;}',
+      '.mg-mini:active{transform:translateY(2px);box-shadow:none;}',
+      '.mg-link{font:inherit;font-size:16px;border:0;background:none;color:#6a3fd1;text-decoration:underline;cursor:pointer;}',
+      '.mg-count{font-size:20px;font-weight:800;}',
+      '.mg-streak{font-size:20px;font-weight:800;color:#ff6b3d;min-width:50px;text-align:right;}',
+      '.mg-streak .mg-low{color:#dc2626;animation:mgPulse .8s ease-in-out infinite;display:inline-block;}',
+      '.mg-hero{text-align:center;margin-top:6px;}',
+      '.mg-mascot{font-size:72px;line-height:1;}',
+      '.mg-bob{animation:mgBob 2.4s ease-in-out infinite;display:inline-block;}',
+      '@keyframes mgBob{0%,100%{transform:translateY(0) rotate(-4deg)}50%{transform:translateY(-8px) rotate(4deg)}}',
+      '.mg-sub{font-size:20px;margin:6px 0 0;}',
+      '.mg-banner{margin:10px 0 0;background:#e0f2fe;border-radius:14px;padding:6px 12px;font-size:16px;font-weight:700;text-align:center;}',
+      '.mg-name{display:flex;align-items:center;justify-content:center;grid-gap:10px;gap:10px;margin-top:14px;flex-wrap:wrap;font-size:19px;font-weight:700;}',
+      '.mg-input{font:inherit;font-size:20px;padding:6px 14px;border-radius:14px;border:3px solid #d9c9ff;outline:none;width:200px;user-select:text;background:#fff;color:var(--ink);}',
+      '.mg-input:focus{border-color:#8a5cf6;}',
+      '.mg-subj{display:flex;grid-gap:10px;gap:10px;justify-content:center;margin-top:16px;}',
+      '.mg-tab{font:inherit;flex:1 1 0;max-width:300px;border:0;border-radius:18px;padding:10px 12px;font-size:24px;font-weight:800;cursor:pointer;background:#fff;color:var(--ink);box-shadow:0 5px 0 rgba(59,42,90,.15);opacity:.7;}',
+      '.mg-tab.mg-on{opacity:1;background:#6a3fd1;color:#fff;box-shadow:0 5px 0 #4c2a9e;}',
+      '.mg-row{display:flex;grid-gap:12px;gap:12px;flex-wrap:wrap;justify-content:center;}',
+      '.mg-row3 .mg-pick{flex:1 1 30%;max-width:none;}',
+      '.mg-pick{font:inherit;flex:1 1 150px;max-width:260px;min-height:84px;border:0;border-radius:22px;cursor:pointer;font-size:22px;font-weight:800;',
+      ' color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.1;padding:8px;',
+      ' box-shadow:0 6px 0 rgba(0,0,0,.18);opacity:.55;transition:opacity .15s,transform .15s;}',
+      '.mg-pick small{font-size:15px;font-weight:600;opacity:.95;}',
+      '.mg-pick-i{font-size:28px;}',
+      '.mg-pick.mg-on{opacity:1;transform:scale(1.04);outline:4px solid #fff;outline-offset:-8px;}',
+      '.mg-small-picks{margin-top:10px;}.mg-small-picks .mg-pick{min-height:56px;font-size:18px;}.mg-small-picks .mg-pick-i{font-size:20px;}.mg-small-picks small{display:none;}',
+      '.mg-pick:active,.mg-big:active,.mg-ans:active,.mg-tile:active{transform:translateY(4px);box-shadow:0 2px 0 rgba(0,0,0,.18);}',
+      '.mg-c1{background:#ff6b9a}.mg-c2{background:#3ec1ff}.mg-c3{background:#ffb02e}.mg-c4{background:#8a5cf6}',
+      '.mg-c5{background:#14b8a6}.mg-c6{background:#f97316}.mg-c7{background:#ec4899}',
+      '.mg-advice{margin:16px auto 0;max-width:620px;background:#fff7d6;border:3px solid #ffd23f;border-radius:18px;padding:10px 14px;font-size:19px;font-weight:700;text-align:center;}',
+      '.mg-pills{display:flex;grid-gap:8px;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:18px;}',
+      '.mg-pill{font:inherit;font-size:18px;font-weight:700;border:3px solid #d9c9ff;background:#fff;color:var(--ink);border-radius:999px;padding:6px 14px;cursor:pointer;}',
+      '.mg-pill.mg-on{background:#8a5cf6;border-color:#8a5cf6;color:#fff;}',
+      '.mg-tinfo{text-align:center;font-size:18px;margin:8px 0 0;}',
+      '.mg-toggle{display:flex;justify-content:center;align-items:center;grid-gap:8px;gap:8px;margin-top:16px;font-size:18px;font-weight:700;cursor:pointer;}',
+      '.mg-toggle.mg-left{justify-content:flex-start;font-size:16px;margin-top:8px;}',
+      '.mg-toggle input{width:22px;height:22px;accent-color:#8a5cf6;flex:none;}',
+      '.mg-big{font:inherit;display:block;margin:18px auto 0;border:0;border-radius:999px;padding:14px 34px;font-size:26px;font-weight:800;cursor:pointer;',
+      ' box-shadow:0 6px 0 rgba(0,0,0,.2);}',
+      '.mg-row .mg-big{margin:22px 0 0;}',
+      '.mg-go{background:#2ecc71;color:#fff;animation:mgPulse 1.8s ease-in-out infinite;}',
+      '.mg-ghost{background:#fff;color:var(--ink);}',
+      '@keyframes mgPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.05)}}',
+      '.mg-foot{text-align:center;font-size:18px;margin:14px 0 0;}',
+      '.mg-bar{height:16px;background:#fff;border-radius:999px;margin:10px 0 8px;overflow:hidden;box-shadow:inset 0 2px 4px rgba(0,0,0,.08);}',
+      '.mg-bar span{display:block;height:100%;background:linear-gradient(90deg,#ffd23f,#ff6b9a,#8a5cf6);border-radius:999px;transition:width .4s;}',
+      '.mg-retry{text-align:center;font-weight:700;font-size:18px;color:#c2410c;}',
+      '.mg-card{background:#fff;border-radius:26px;padding:14px 12px 16px;margin-top:6px;text-align:center;box-shadow:0 6px 0 rgba(106,63,209,.12);}',
+      '.mg-bubble{display:inline-block;background:#f1eaff;border-radius:18px;padding:4px 16px;font-size:20px;font-weight:700;min-height:36px;}',
+      '.mg-bubble.mg-happy{background:#dcfce7;color:#15803d;animation:mgPopIn .4s;}',
+      '.mg-q{display:flex;justify-content:center;align-items:center;grid-gap:18px;gap:18px;gap:clamp(8px,2.5vw,18px);font-size:96px;font-size:clamp(50px,13vw,96px);font-weight:800;line-height:1.1;margin:8px 0 4px;}',
+      '.mg-q-s{font-size:80px;font-size:clamp(50px,12vw,80px);margin-top:4px;}',
+      '.mg-op{color:#8a5cf6;}',
+      '.mg-qm{min-width:1.1em;color:#ff6b9a;display:inline-block;}',
+      '.mg-qm.mg-pop{color:#16a34a;}',
+      '.mg-box{border:5px dashed #ffb02e;border-radius:18px;padding:0 10px;color:#f97316;}',
+      '.mg-ok{color:#16a34a!important;}',
+      '.mg-blank{min-width:1.4em;margin-left:6px;}',
+      '.mg-story{font-size:30px;font-size:clamp(22px,4.5vw,30px);font-weight:700;line-height:1.3;margin:10px auto 4px;max-width:640px;}',
+      '.mg-emo{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;grid-gap:4px;gap:4px;font-size:36px;font-size:clamp(26px,5vw,36px);max-width:640px;margin:6px auto;}',
+      '.mg-emo .mg-gone{opacity:.25;filter:grayscale(1);}',
+      '.mg-bigpic{font-size:130px;font-size:clamp(84px,20vw,130px);line-height:1.1;margin:6px 0 0;}',
+      '.mg-word{font-size:68px;font-size:clamp(40px,10vw,68px);font-weight:800;letter-spacing:2px;line-height:1.2;margin:4px 0;}',
+      '.mg-word-b{font-size:96px;font-size:clamp(54px,14vw,96px);margin:18px 0;}',
+      '.mg-word-s{font-size:44px;font-size:clamp(30px,7vw,44px);}',
+      '.mg-word .mg-box{padding:0 8px;margin:0 2px;}',
+      '.mg-dash{color:#8a5cf6;margin:0 4px;}',
+      '.mg-faint{opacity:.55;}',
+      '.mg-syl{display:inline-block;padding:0 2px;}.mg-s0{color:#e11d74;}.mg-s1{color:#0284c7;}.mg-s2{color:#c2410c;}',
+      '.mg-sent{font-size:44px;font-size:clamp(28px,6.5vw,44px);font-weight:800;line-height:1.35;margin:16px auto 8px;max-width:700px;}',
+      '.mg-sent-s{font-size:30px;font-size:clamp(22px,4.5vw,30px);}',
+      '.mg-wbox{display:inline-block;border:3px solid currentColor;border-radius:12px;padding:0 8px;margin:3px;}',
+      '.mg-slots{display:flex;justify-content:center;grid-gap:8px;gap:8px;flex-wrap:wrap;margin:10px 0 4px;}',
+      '.mg-slot{min-width:84px;min-height:70px;border:4px dashed #c4b5fd;border-radius:18px;font-size:52px;font-size:clamp(34px,8vw,52px);font-weight:800;display:flex;align-items:center;justify-content:center;padding:0 10px;}',
+      '.mg-slots-w .mg-slot{min-width:60px;font-size:36px;font-size:clamp(24px,5vw,36px);min-height:58px;}',
+      '.mg-slot.mg-filled{border-style:solid;border-color:#22c55e;background:#dcfce7;animation:mgPopIn .3s;}',
+      '.mg-tiles{display:flex;flex-wrap:wrap;justify-content:center;grid-gap:14px;gap:14px;margin-top:16px;}',
+      '.mg-tile{font:inherit;font-size:46px;font-size:clamp(30px,7vw,46px);font-weight:800;min-width:110px;min-height:84px;padding:0 18px;border:0;border-radius:22px;color:#fff;cursor:pointer;box-shadow:0 7px 0 rgba(0,0,0,.2);}',
+      '.mg-tile.mg-used{opacity:.15;box-shadow:none;cursor:default;}',
+      '.mg-tile.mg-wrong{animation:mgShake .4s;}',
+      '.mg-tools{display:flex;grid-gap:10px;gap:10px;justify-content:center;margin-top:6px;}',
+      '.mg-tools .mg-mini{background:#f6f2ff;}',
+      '.mg-nudge{background:#ffd23f!important;animation:mgWiggle 1s ease-in-out infinite;}',
+      '@keyframes mgWiggle{0%,100%{transform:rotate(0) scale(1)}25%{transform:rotate(-6deg) scale(1.1)}75%{transform:rotate(6deg) scale(1.1)}}',
+      '.mg-hint{margin-top:12px;background:#fffbea;border:3px dashed #ffd23f;border-radius:18px;padding:10px;animation:mgIn .3s;}',
+      '.mg-pic{display:flex;justify-content:center;align-items:center;grid-gap:10px;gap:10px;flex-wrap:wrap;}',
+      '.mg-dots{display:inline-flex;flex-wrap:wrap;grid-gap:5px;gap:5px;max-width:300px;justify-content:center;align-items:center;}',
+      '.mg-dot{width:24px;height:24px;border-radius:50%;display:inline-block;position:relative;}',
+      '.mg-gap{display:inline-block;width:8px;}',
+      '.mg-d1{background:#ff6b9a;}.mg-d2{background:#3ec1ff;}',
+      '.mg-dot.mg-empty{background:transparent;border:3px dashed #3ec1ff;}',
+      '.mg-dot.mg-x{opacity:.35;}',
+      '.mg-dot.mg-x:after{content:"";position:absolute;left:-3px;right:-3px;top:10px;height:4px;background:#3b2a5a;transform:rotate(-35deg);border-radius:2px;}',
+      '.mg-hop{font-size:34px;color:#8a5cf6;}',
+      '.mg-blocks{display:inline-flex;align-items:flex-end;grid-gap:4px;gap:4px;flex-wrap:wrap;max-width:300px;justify-content:center;}',
+      '.mg-blocks em{font-style:normal;font-weight:800;font-size:22px;margin-left:6px;}',
+      '.mg-ten{width:12px;height:60px;border-radius:4px;display:inline-block;background-image:repeating-linear-gradient(0deg,rgba(255,255,255,.55) 0 1px,transparent 1px 6px);}',
+      '.mg-unit{width:12px;height:12px;border-radius:3px;display:inline-block;}',
+      '.mg-tip{font-size:19px;font-weight:700;margin-top:8px;}',
+      '.mg-grid{display:grid;grid-template-columns:1fr 1fr;grid-gap:14px;gap:14px;margin-top:16px;}',
+      '.mg-grid3{grid-template-columns:1fr 1fr 1fr;}',
+      '.mg-grid1{grid-template-columns:1fr;}',
+      '.mg-ans{font:inherit;font-size:60px;font-size:clamp(40px,10vw,60px);font-weight:800;min-height:96px;border:0;border-radius:24px;color:#fff;cursor:pointer;',
+      ' box-shadow:0 7px 0 rgba(0,0,0,.2);transition:transform .1s;}',
+      '.mg-ans-t{font-size:34px;font-size:clamp(24px,5vw,34px);min-height:76px;padding:6px 12px;line-height:1.2;}',
+      '.mg-ans-p{font-size:80px;font-size:clamp(56px,13vw,80px);background:#fff!important;box-shadow:0 7px 0 rgba(106,63,209,.25);border:4px solid #e9e1ff;}',
+      '.mg-ans-p.mg-right{background:#dcfce7!important;border-color:#22c55e;}',
+      '.mg-ans-p.mg-wrong{background:#f1f5f9!important;opacity:.45;}',
+      '.mg-a0{background:#ff6b9a}.mg-a1{background:#3ec1ff}.mg-a2{background:#ffb02e}.mg-a3{background:#8a5cf6}',
+      '.mg-ans.mg-right{background:#22c55e;animation:mgPopIn .45s;}',
+      '.mg-ans.mg-wrong{background:#cbd5e1;color:#64748b;animation:mgShake .4s;box-shadow:none;cursor:default;}',
+      '@keyframes mgShake{0%,100%{transform:translateX(0)}20%{transform:translateX(-10px)}40%{transform:translateX(10px)}60%{transform:translateX(-6px)}80%{transform:translateX(6px)}}',
+      '@keyframes mgPopIn{0%{transform:scale(.6)}60%{transform:scale(1.15)}100%{transform:scale(1)}}',
+      '.mg-pop{display:inline-block;animation:mgPopIn .45s;}',
+      '.mg-stars{text-align:center;font-size:26px;min-height:36px;margin-top:10px;letter-spacing:2px;}',
+      '.mg-bigstars{margin:8px 0;}',
+      '.mg-bigstar{font-size:64px;display:inline-block;filter:grayscale(1);opacity:.3;}',
+      '.mg-bigstar.mg-lit{filter:none;opacity:1;animation:mgPopIn .6s both;}',
+      '.mg-new{text-align:center;font-size:22px;font-weight:800;margin-top:14px;color:#6a3fd1;}',
+      '.mg-new.mg-soft{font-size:18px;font-weight:700;color:var(--ink);}',
+      '.mg-sticker{font-size:96px;line-height:1.1;}',
+      '.mg-album{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));grid-gap:12px;gap:12px;margin-top:16px;}',
+      '.mg-cell{background:#fff;border-radius:20px;font-size:52px;text-align:center;padding:10px 0;box-shadow:0 4px 0 rgba(106,63,209,.15);}',
+      '.mg-cell.mg-lock{font-size:36px;opacity:.35;padding:18px 0;}',
+      '.mg-parent{background:#fff;border-radius:22px;padding:16px;margin-top:10px;font-size:17px;line-height:1.45;user-select:text;}',
+      '.mg-parent h1{font-size:30px;}',
+      '.mg-parent table{width:100%;border-collapse:collapse;margin:4px 0 8px;font-size:16px;}',
+      '.mg-parent th,.mg-parent td{text-align:left;padding:6px 8px;border-bottom:1px solid #eee;}',
+      '.mg-parent th{background:#f6f2ff;}',
+      '.mg-board td{font-size:20px;}.mg-board .mg-rk{font-size:26px;width:44px;text-align:center;}.mg-board tr.mg-me td{background:#fff7d6;}',
+      '.mg-lets{display:flex;flex-wrap:wrap;grid-gap:6px;gap:6px;}',
+      '.mg-let{display:inline-flex;align-items:center;grid-gap:4px;gap:4px;background:#f6f2ff;border-radius:10px;padding:4px 10px;font-size:20px;font-weight:800;cursor:pointer;}',
+      '.mg-let input{width:18px;height:18px;accent-color:#8a5cf6;}',
+      '.mg-vrow{display:flex;align-items:center;grid-gap:8px;gap:8px;padding:4px 0;cursor:pointer;}',
+      '.mg-good{color:#15803d;font-weight:800;}.mg-mid{color:#b45309;font-weight:800;}.mg-bad{color:#dc2626;font-weight:800;}',
+      '.mg-small{font-size:15px;color:#6b5b86;}',
+      '.mg-confetti{position:absolute;top:0;right:0;bottom:0;left:0;pointer-events:none;overflow:hidden;z-index:5;}',
+      '.mg-confetti i{position:absolute;top:-20px;width:10px;height:16px;border-radius:3px;animation-name:mgFall;animation-timing-function:ease-in;animation-fill-mode:forwards;}',
+      '@keyframes mgFall{to{top:105%;opacity:.2}}',
+      '@media (max-width:560px){.mg-row3 .mg-pick{flex:1 1 45%}.mg-tab{font-size:20px}}',
+      '@media (max-width:480px){.mg-pic-b{flex-direction:column;grid-gap:4px;gap:4px}.mg-ans{min-height:84px}.mg-mascot{font-size:60px}.mg-pick{min-height:74px;font-size:19px}.mg-parent table{font-size:14px}.mg-tile{min-width:90px}}',
+      '@media (prefers-reduced-motion:reduce){.mg-app *{animation:none!important;transition:none!important}}',
+      '.mg-fixed{position:fixed;top:12px;right:12px;bottom:12px;left:12px;overflow:auto;z-index:9999;max-width:none;}',
+      '.mg-petcard{display:flex;align-items:center;grid-gap:14px;gap:14px;background:#fff;border-radius:24px;padding:10px 14px;margin-top:12px;box-shadow:0 5px 0 rgba(106,63,209,.12);}',
+      '.mg-petmini{max-width:520px;margin:12px auto 0;}',
+      '.mg-petbox{position:relative;width:118px;height:118px;border-radius:22px;display:flex;align-items:center;justify-content:center;flex:none;overflow:hidden;font-size:74px;line-height:1;cursor:pointer;}',
+      '.mg-petbig{width:230px;height:230px;margin:6px auto;border-radius:32px;font-size:150px;}',
+      '.mg-ove .mg-petbig{width:200px;height:200px;font-size:130px;}',
+      '.mg-petbody{position:relative;display:inline-block;line-height:1;animation:mgBob 2.6s ease-in-out infinite;}',
+      '.mg-acc{position:absolute;line-height:1;left:50%;}',
+      '.mg-hat{font-size:.5em;top:-.36em;transform:translateX(-50%) rotate(-8deg);}',
+      '.mg-eyes{font-size:.4em;top:.24em;transform:translateX(-50%);}',
+      '.mg-hold{font-size:.42em;bottom:-.04em;left:auto;right:-.3em;}',
+      '.mg-deco{position:absolute;bottom:4px;left:0;right:0;text-align:center;font-size:.2em;letter-spacing:.35em;opacity:.9;}',
+      '.mg-egg{display:inline-block;font-size:.85em;animation:mgWobble 2.2s ease-in-out infinite;}',
+      '@keyframes mgWobble{0%,100%{transform:rotate(0)}15%{transform:rotate(-12deg)}30%{transform:rotate(10deg)}45%{transform:rotate(-5deg)}60%{transform:rotate(0)}}',
+      '.mg-super{box-shadow:0 0 0 4px #ffd23f,0 0 26px 6px rgba(255,210,63,.75);}',
+      '.mg-petinfo{flex:1;text-align:left;font-size:19px;min-width:0;}',
+      '.mg-stage{background:#f1eaff;border-radius:999px;padding:0 10px;font-size:15px;margin-left:4px;}',
+      '.mg-petrow{display:flex;align-items:center;justify-content:space-between;grid-gap:8px;gap:8px;margin-top:6px;flex-wrap:wrap;}',
+      '.mg-xp{height:14px;background:#efe9ff;border-radius:999px;overflow:hidden;margin:6px 0 2px;}',
+      '.mg-xp span{display:block;height:100%;background:linear-gradient(90deg,#34d399,#22c55e);border-radius:999px;transition:width .6s;}',
+      '.mg-coins{font-size:22px;font-weight:800;color:#b45309;}',
+      '.mg-petpick{background:#fff;border-radius:24px;padding:12px;margin-top:12px;text-align:center;}',
+      '.mg-petopt{font:inherit;font-size:52px;line-height:1.1;background:#f6f2ff;border:0;border-radius:20px;padding:8px 12px;cursor:pointer;display:flex;flex-direction:column;align-items:center;box-shadow:0 5px 0 rgba(106,63,209,.2);}',
+      '.mg-petopt small{font-size:14px;font-weight:700;}',
+      '.mg-ov{position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(40,20,80,.55);display:flex;align-items:center;justify-content:center;z-index:10000;padding:16px;}',
+      '.mg-ovbox{background:#fff;border-radius:28px;padding:20px 18px 22px;text-align:center;max-width:440px;width:100%;box-shadow:0 20px 60px rgba(0,0,0,.3);}',
+      '.mg-ove{font-size:100px;line-height:1.1;}',
+      '.mg-chest{cursor:pointer;display:inline-block;animation:mgBob 1.6s ease-in-out infinite;}',
+      '.mg-chest.mg-shake{animation:mgShake .22s linear infinite;}',
+      '.mg-gold{filter:drop-shadow(0 0 14px #facc15);}.mg-silver{filter:drop-shadow(0 0 12px #94a3b8);}.mg-bronze{filter:drop-shadow(0 0 10px #d97706);}',
+      '.mg-wig{animation:mgWiggle 1.4s ease-in-out infinite;}',
+      '.mg-quest{display:flex;grid-gap:10px;gap:10px;align-items:center;background:#fff;border-radius:18px;padding:10px 12px;margin:8px 0;box-shadow:0 4px 0 rgba(106,63,209,.1);}',
+      '.mg-quest.mg-done{background:#ecfdf5;}.mg-qi{font-size:34px;}.mg-quest div{flex:1;}',
+      '.mg-badges{display:grid;grid-template-columns:repeat(auto-fill,minmax(98px,1fr));grid-gap:10px;gap:10px;}',
+      '.mg-badge{background:#fff;border-radius:18px;padding:8px;text-align:center;box-shadow:0 4px 0 rgba(106,63,209,.12);}',
+      '.mg-badge span{font-size:40px;display:block;}.mg-badge small{font-size:13px;font-weight:700;line-height:1.15;display:block;}.mg-badge.mg-lock{opacity:.45;}',
+      '.mg-shop{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));grid-gap:10px;gap:10px;}',
+      '.mg-item{background:#fff;border-radius:18px;padding:8px;text-align:center;display:flex;flex-direction:column;align-items:center;grid-gap:4px;gap:4px;box-shadow:0 4px 0 rgba(106,63,209,.12);}',
+      '.mg-item.mg-on{outline:3px solid #22c55e;}.mg-ie{font-size:44px;line-height:1.1;}.mg-item small{font-weight:700;}',
+      '.mg-buy{background:#fde68a!important;}.mg-dis{opacity:.5;}',
+      '.mg-gain{text-align:center;font-size:30px;font-weight:800;color:#b45309;margin-top:8px;animation:mgPopIn .6s;}',
+      '.mg-reveal{animation:mgPulse .7s ease-in-out infinite!important;outline:5px solid #22c55e;outline-offset:3px;}',
+      '.mg-best{display:block;font-size:12px;letter-spacing:-1px;min-height:14px;}',
+      '.mg-break{margin:14px auto 0;max-width:560px;background:#e0f2fe;border-radius:18px;padding:10px 14px;font-size:18px;font-weight:700;text-align:center;}',
+      '.mg-prizeadd{display:flex;grid-gap:8px;gap:8px;flex-wrap:wrap;align-items:center;}.mg-prizeadd .mg-input{width:auto;flex:1 1 140px;font-size:17px;}',
+      '@media (max-width:480px){.mg-petbox{width:96px;height:96px;font-size:60px}.mg-petbig{width:200px;height:200px;font-size:130px}}'
+    ].join('\n');
+    D.head.appendChild(st);
+  }
+
+  /* ---------- mount: re-attach the same root whenever the renderer rebuilds the paragraph ---------- */
+  var mounted = false;
+  function attach() {
+    var m = D.querySelector('.mg-mount');
+    if (m && root.parentNode !== m) {
+      m.innerHTML = '';
+      m.appendChild(root);
+      root.classList.remove('mg-fixed');
+      D.documentElement.classList.add('mg-on');
+      mounted = true;
+    }
+  }
+  var pending = false;
+  var mo = new MutationObserver(function () {
+    if (pending) { return; }
+    pending = true;
+    /* setTimeout, not requestAnimationFrame: rAF is paused in a background tab, so the game would stay detached */
+    setTimeout(function () { pending = false; attach(); }, 30);
+  });
+
+  injectStyle();
+  render();
+  (function start(tries) {
+    attach();
+    if (D.body) { mo.observe(D.body, { childList: true, subtree: true }); }
+    if (!mounted) {
+      if (tries < 50) { return setTimeout(function () { start(tries + 1); }, 120); }
+      root.classList.add('mg-fixed');
+      D.body.appendChild(root);
+    }
+  })(0);
+  setTimeout(flush, 2000);
+  setTimeout(function () { loadPack(0, 0); }, 1200);
+  if (typeof W.__mgTestHook === 'function') {
+    W.__mgTestHook({ makeRound: makeRound, makeProblem: makeProblem, makeRoProblem: makeRoProblem, prog: prog, WORDS: WORDS,
+                     knownSet: knownSet, wordOk: wordOk, limitFor: limitFor, board: board, S: S, render: render,
+                     RO_KINDS: RO_KINDS, MODES: MODES, hintHTML: hintHTML, speech: speech, wrongSplits: wrongSplits,
+                     audioInventory: audioInventory, spoken: spoken, AU: AU, reviewFor: reviewFor, reviewMiss: reviewMiss, specOf: specOf,
+                     grantRound: grantRound, openChest: openChest, todayQuests: todayQuests, petStage: petStage, SHOP: SHOP, BADGES: BADGES,
+                     clipKey: clipKey, POP: POP });
+  }
+}
+
+MATH_RUNTIME();
+</script>
+</body></html>
